@@ -4178,8 +4178,8 @@ class VynkApp {
   async pushMcpBridgeItems() {
     if (!this.vaultKey) return false;
     try {
-      // Never send full records: secrets stay in the browser except values of explicitly
-      // exposed env records (the server re-sanitizes as defense in depth).
+      // Never send secrets or .env values: bridge sync carries non-secret metadata and
+      // .env variable names only (the server re-sanitizes as defense in depth).
       const items = VaultUtils.buildBridgeSyncPayload(this.activeItems());
       const res = await fetch('/api/bridge/sync', {
         method: 'POST',
