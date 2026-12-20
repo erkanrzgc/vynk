@@ -393,8 +393,10 @@
       envKeys,
       envVars: [],
       bridgeExposed: exposed,
-      hasPassword: Boolean(item.password),
-      hasTotp: Boolean(item.totp),
+      // Preserve the boolean flags when an already-sanitized payload passes through a
+      // second time (browser -> server), where raw secret fields are intentionally absent.
+      hasPassword: item.password !== undefined ? Boolean(item.password) : item.hasPassword === true,
+      hasTotp: item.totp !== undefined ? Boolean(item.totp) : item.hasTotp === true,
       isFavorite: Boolean(item.isFavorite),
       updatedAt: String(item.updatedAt || item.createdAt || '')
     };

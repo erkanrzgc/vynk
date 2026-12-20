@@ -386,6 +386,9 @@ test('unlocked bridge exposes metadata & variable names only — zero secrets ev
   assert.equal(privateMeta.bridgeExposed, false);
   const sshMeta = parsed.records.find(r => r.id === 'ssh-1');
   assert.equal(sshMeta.sshFingerprint, 'SHA256:xswBYM+T3HVoROplnm8/sM+8PbB81hu2PX6viu6UGes');
+  const loginMeta = parsed.records.find(r => r.id === 'login-1');
+  assert.equal(loginMeta.hasPassword, true, 'hasPassword must survive the double bridge sanitize pass');
+  assert.equal(loginMeta.hasTotp, true, 'hasTotp must survive the double bridge sanitize pass');
 });
 
 test('value requests require a single-use in-UI approval listing record and variables', async () => {

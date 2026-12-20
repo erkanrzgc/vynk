@@ -275,6 +275,33 @@ test('buildBridgeSyncPayload never includes env values, even for records exposed
   assert.deepEqual(priv.envKeys, ['PRIVATE_TOKEN']);
 });
 
+test('buildBridgeSyncPayload is idempotent and keeps hasPassword/hasTotp metadata when run twice', () => {
+  const once = VaultUtils.buildBridgeSyncPayload([
+    {
+      id: 'login-1',
+      type: 'login',
+      title: 'Prod Grafana',
+      password: 'TOP_SECRET_PASSWORD_123',
+      totp: 'JBSWY3DPEHPK3PXP'
+    },
+    {
+      id: 'login-2',
+      type: 'login',
+      title: 'No Secrets',
+      password: '',
+      totp: ''
+    }
+  ]);
+  const twice = VaultUtils.buildBridgeSyncPayload(once);
+  assert.equal(twice.find(i => i.id === 'login-1').hasPassword, true);
+  assert.equal(twice.find(i => i.id === 'login-1').hasTotp, true);
+  assert.equal(twice.find(i => i.id === 'login-2').hasPassword, false);
+  assert.equal(twice.find(i => i.id === 'login-2').hasTotp, false);
+  const raw = JSON.stringify(twice);
+  assert.ok(!raw.includes('TOP_SECRET_PASSWORD_123'));
+  assert.ok(!raw.includes('JBSWY3DPEHPK3PXP'));
+});
+
 test('buildBridgeApprovalEnvVars pulls values from the open vault only for the exact requested keys', () => {
   const item = {
     id: 'env-1',
