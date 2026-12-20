@@ -302,6 +302,38 @@ test('buildBridgeSyncPayload is idempotent and keeps hasPassword/hasTotp metadat
   assert.ok(!raw.includes('JBSWY3DPEHPK3PXP'));
 });
 
+test('selectBridgeApproval keeps the visible request until the user decides or it expires', () => {
+  const first = { id: 'first', expiresAt: '2026-01-01T00:01:00.000Z' };
+  const second = { id: 'second', expiresAt: '2026-01-01T00:02:00.000Z' };
+  const beforeExpiry = Date.parse('2026-01-01T00:00:30.000Z');
+  const afterFirstExpiry = Date.parse('2026-01-01T00:01:01.000Z');
+
+  // A new request arriving while the first is on screen must not replace it.
+  assert.equal(VaultUtils.selectBridgeApproval(first, [second, first], beforeExpiry).id, 'first');
+  assert.equal(VaultUtils.selectBridgeApproval(first, [first, second], beforeExpiry).id, 'first');
+
+  // Once the displayed request expires, the next pending one can be shown.
+  assert.equal(VaultUtils.selectBridgeApproval(first, [first, second], afterFirstExpiry).id, 'second');
+
+  // A decided/removed request releases the screen to the next pending one.
+  assert.equal(VaultUtils.selectBridgeApproval(first, [second], beforeExpiry).id, 'second');
+
+  // No pending requests -> hide.
+  assert.equal(VaultUtils.selectBridgeApproval(first, [], beforeExpiry), null);
+  assert.equal(VaultUtils.selectBridgeApproval(null, [], beforeExpiry), null);
+
+  // Nothing on screen yet -> show the first pending request.
+  assert.equal(VaultUtils.selectBridgeApproval(null, [first, second], beforeExpiry).id, 'first');
+  // Skip already-expired candidates.
+  assert.equal(
+    VaultUtils.selectBridgeApproval(null, [
+      { id: 'stale', expiresAt: '2026-01-01T00:00:10.000Z' },
+      second
+    ], beforeExpiry).id,
+    'second'
+  );
+});
+
 test('buildBridgeApprovalEnvVars pulls values from the open vault only for the exact requested keys', () => {
   const item = {
     id: 'env-1',

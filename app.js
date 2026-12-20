@@ -4212,22 +4212,35 @@ class VynkApp {
   // ==========================================================================
   async pollBridgeApprovals() {
     if (!this.vaultKey || this.bridgeApprovalBusy) return;
+    // Clear a locally expired request even if the server is unreachable right now.
+    if (this.currentBridgeApproval) {
+      const expiresMs = Date.parse(this.currentBridgeApproval.expiresAt);
+      if (Number.isFinite(expiresMs) && Date.now() >= expiresMs) {
+        this.currentBridgeApproval = null;
+        this.hideBridgeApproval();
+      }
+    }
     try {
       const res = await fetch('/api/bridge/approvals', { headers: this.apiHeaders(), cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json();
       if (!this.vaultKey) return;
-      const approvals = Array.isArray(data.approvals) ? data.approvals : [];
-      if (approvals.length === 0) {
+      // Keep the currently displayed request until it is decided or expires; never swap
+      // it out for a newly arrived request while the user may be clicking Approve/Deny.
+      const chosen = VaultUtils.selectBridgeApproval(
+        this.currentBridgeApproval,
+        Array.isArray(data.approvals) ? data.approvals : [],
+        Date.now()
+      );
+      if (!chosen) {
         if (this.currentBridgeApproval) {
           this.currentBridgeApproval = null;
           this.hideBridgeApproval();
         }
         return;
       }
-      const next = approvals[0];
-      if (!this.currentBridgeApproval || this.currentBridgeApproval.id !== next.id) {
-        this.renderBridgeApproval(next);
+      if (!this.currentBridgeApproval || this.currentBridgeApproval.id !== chosen.id) {
+        this.renderBridgeApproval(chosen);
       }
     } catch {
       // Server offline or not connected; nothing to prompt

@@ -426,6 +426,24 @@
     return envVars;
   }
 
+  // Picks which pending bridge approval modal should stay visible. Once a request is shown it
+  // stays on screen until the user decides (it disappears from the pending list) or its
+  // expiresAt passes; a newly arriving request must never replace it mid-click.
+  function selectBridgeApproval(current, approvals, nowMs = Date.now()) {
+    const list = (Array.isArray(approvals) ? approvals : []).filter(
+      a => a && typeof a.id === 'string' && a.id.length > 0
+    );
+    const isExpired = approval => {
+      const expiresMs = Date.parse(approval && approval.expiresAt);
+      return Number.isFinite(expiresMs) && nowMs >= expiresMs;
+    };
+    if (current && typeof current.id === 'string' && current.id.length > 0) {
+      const stillPending = list.some(a => a.id === current.id);
+      if (stillPending && !isExpired(current)) return current;
+    }
+    return list.find(a => !isExpired(a)) || null;
+  }
+
   // Drops trashed items older than the retention window
   function purgeExpiredTrash(items, nowMs = Date.now(), retentionDays = TRASH_RETENTION_DAYS) {
     const cutoff = nowMs - retentionDays * DAY_MS;
@@ -482,6 +500,7 @@
     toBridgeSyncItem,
     buildBridgeSyncPayload,
     buildBridgeApprovalEnvVars,
+    selectBridgeApproval,
     purgeExpiredTrash,
     diffItems
   });
