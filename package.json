@@ -1,7 +1,7 @@
 {
   "name": "vynk",
   "version": "1.0.0",
-  "description": "Zero-knowledge, local-first password & developer secrets manager with built-in TOTP, SSH/age keys, .env vault, and zero-leak MCP bridge",
+  "description": "Zero-knowledge, local-first password & developer secrets manager with built-in TOTP, SSH/age keys, .env vault, and approval-gated MCP bridge",
   "main": "server.js",
   "bin": {
     "vynk": "./vynk.js",
