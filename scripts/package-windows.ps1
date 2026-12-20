@@ -35,7 +35,7 @@ try {
         foreach ($file in 'Vynk.bat','Stop.bat','OKU.txt') {
             Add-VynkFile (Join-Path $PSScriptRoot "windows/$file") $file
         }
-        foreach ($file in 'README.md','LICENSE','SECURITY.md') {
+        foreach ($file in 'README.md','LICENSE','NOTICE','SECURITY.md') {
             Add-VynkFile (Join-Path $root $file) $file
         }
         $public = Get-Content -LiteralPath (Join-Path $root 'web-files.json') -Raw | ConvertFrom-Json

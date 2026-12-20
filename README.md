@@ -4,7 +4,7 @@
 
 **A local-first password and developer secrets manager** — keep logins, TOTP seeds, recovery codes, SSH and `age` keys, and project `.env` variables in one encrypted vault.
 
-[![License: MIT](https://img.shields.io/github/license/erkanrzgc/vynk?style=flat-square&label=license)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/github/license/erkanrzgc/vynk?style=flat-square&label=license)](LICENSE)
 [![CI tests](https://github.com/erkanrzgc/vynk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/erkanrzgc/vynk/actions/workflows/ci.yml)
 [![Node.js >= 22.13](https://img.shields.io/badge/node-%E2%89%A522.13-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
 [![Runtime dependencies: 0](https://img.shields.io/badge/runtime%20deps-0-brightgreen?style=flat-square)](package.json)
@@ -148,4 +148,4 @@ The build copies the installed signed Node.js executable, downloads its matching
 
 ## License
 
-[MIT](LICENSE) © [erkanrzgc](https://github.com/erkanrzgc). Font notices are in `fonts/licenses/` in the source tree and `licenses/` in the Windows ZIP. The bundled Node.js license is in `runtime/LICENSE.txt`.
+Licensed under the [Apache License, Version 2.0](LICENSE) © [erkanrzgc](https://github.com/erkanrzgc). Redistributions must retain the license text and the [NOTICE](NOTICE) file. Font notices are in `fonts/licenses/` in the source tree and `licenses/` in the Windows ZIP. The bundled Node.js license is in `runtime/LICENSE.txt`.

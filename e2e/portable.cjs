@@ -18,7 +18,7 @@ test('Windows archive runs without system Node and stops its own server', {
   const tar = path.join(system, 'tar.exe');
   const entries = execFileSync(tar, ['-tf', archive], { encoding: 'utf8' }).trim().split(/\r?\n/);
   const expected = [
-    'Vynk.bat', 'Stop.bat', 'OKU.txt', 'README.md', 'LICENSE', 'SECURITY.md',
+    'Vynk.bat', 'Stop.bat', 'OKU.txt', 'README.md', 'LICENSE', 'NOTICE', 'SECURITY.md',
     'runtime/node.exe', 'runtime/LICENSE.txt',
     ...['geist', 'instrumentserif', 'inter', 'jetbrainsmono', 'plusjakartasans', 'spacegrotesk']
       .map(family => 'licenses/' + family + '.txt'),
