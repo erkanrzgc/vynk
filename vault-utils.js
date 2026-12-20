@@ -426,6 +426,61 @@
     return envVars;
   }
 
+  // Builds the approval modal view from untrusted server metadata plus the local open vault.
+  // Only id/recordId/keys/expiresAt come from the server; record title/app/server labels are
+  // always read from the decrypted vault item so a forged sync title cannot mislead the user.
+  // Returns null when the record is missing, trashed, not exposed, or when requested variable
+  // names do not exactly match the record's variables (caller auto-denies such requests).
+  function buildBridgeApprovalView(approval, vaultItems) {
+    if (!approval || typeof approval !== 'object') return null;
+    const id = approval.id;
+    const recordId = approval.recordId;
+    const expiresAt = approval.expiresAt;
+    if (typeof id !== 'string' || id.length === 0) return null;
+    if (typeof recordId !== 'string' || recordId.length === 0) return null;
+    if (typeof expiresAt !== 'string' || !Number.isFinite(Date.parse(expiresAt))) return null;
+    if (!Array.isArray(approval.keys) || approval.keys.length === 0) return null;
+
+    const requestedKeys = [];
+    const seenRequested = new Set();
+    for (const key of approval.keys) {
+      if (typeof key !== 'string' || key.length === 0 || seenRequested.has(key)) return null;
+      seenRequested.add(key);
+      requestedKeys.push(key);
+    }
+    if (!Array.isArray(vaultItems)) return null;
+    const item = vaultItems.find(entry => entry && String(entry.id) === recordId);
+    if (!item) return null;
+    if (isTrashed(item)) return null;
+    if (item.type !== 'env' || item.bridgeExposed !== true) return null;
+    if (!Array.isArray(item.envVars)) return null;
+
+    const recordKeys = [];
+    const seenRecord = new Set();
+    for (const entry of item.envVars) {
+      if (!entry || typeof entry.key !== 'string' || entry.key.length === 0 || typeof entry.value !== 'string') {
+        return null;
+      }
+      if (seenRecord.has(entry.key)) return null;
+      seenRecord.add(entry.key);
+      recordKeys.push(entry.key);
+    }
+    if (recordKeys.length !== requestedKeys.length) return null;
+    const sortedRequested = requestedKeys.slice().sort();
+    const sortedRecord = recordKeys.slice().sort();
+    if (sortedRequested.some((key, index) => key !== sortedRecord[index])) return null;
+
+    return {
+      id,
+      recordId: String(item.id),
+      keys: requestedKeys,
+      expiresAt,
+      recordTitle: String(item.title || ''),
+      recordApp: String(item.kadranApp || ''),
+      recordServer: String(item.kadranServer || '')
+    };
+  }
+
   // Picks which pending bridge approval modal should stay visible. Once a request is shown it
   // stays on screen until the user decides (it disappears from the pending list) or its
   // expiresAt passes; a newly arriving request must never replace it mid-click.
@@ -500,6 +555,7 @@
     toBridgeSyncItem,
     buildBridgeSyncPayload,
     buildBridgeApprovalEnvVars,
+    buildBridgeApprovalView,
     selectBridgeApproval,
     purgeExpiredTrash,
     diffItems

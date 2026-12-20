@@ -165,7 +165,9 @@ const I18N = {
     bridgeApprovalApproveBtn: 'Onayla (Tek Kullanımlık)',
     bridgeApprovalDenyBtn: 'Reddet',
     bridgeApprovalRecordLabel: 'Kayıt: {title}',
-    bridgeApprovalRecordMeta: 'Kayıt: {title} • {app}',
+    bridgeApprovalRecordMeta: 'Kayıt: {title} • Uygulama: {app}',
+    bridgeApprovalRecordServerOnly: 'Kayıt: {title} • Sunucu: {server}',
+    bridgeApprovalRecordMetaFull: 'Kayıt: {title} • Uygulama: {app} • Sunucu: {server}',
     bridgeApprovalKeysLabel: 'İstenen değişkenler:',
     bridgeApprovalApprovedToast: 'Köprü isteği onaylandı; değerler tek kullanımlık olarak iletildi.',
     bridgeApprovalDeniedToast: 'Köprü isteği reddedildi.',
@@ -411,7 +413,9 @@ const I18N = {
     bridgeApprovalApproveBtn: 'Approve (Single-Use)',
     bridgeApprovalDenyBtn: 'Deny',
     bridgeApprovalRecordLabel: 'Record: {title}',
-    bridgeApprovalRecordMeta: 'Record: {title} • {app}',
+    bridgeApprovalRecordMeta: 'Record: {title} • App: {app}',
+    bridgeApprovalRecordServerOnly: 'Record: {title} • Server: {server}',
+    bridgeApprovalRecordMetaFull: 'Record: {title} • App: {app} • Server: {server}',
     bridgeApprovalKeysLabel: 'Requested variables:',
     bridgeApprovalApprovedToast: 'Bridge request approved; values were delivered once.',
     bridgeApprovalDeniedToast: 'Bridge request denied.',
@@ -4210,6 +4214,14 @@ class VynkApp {
   // ==========================================================================
   // Bridge Value-Access Approval Prompt (single-use, short-lived)
   // ==========================================================================
+  autoDenyBridgeApproval(approvalId) {
+    if (typeof approvalId !== 'string' || !approvalId) return;
+    fetch(`/api/bridge/approvals/${encodeURIComponent(approvalId)}/deny`, {
+      method: 'POST',
+      headers: this.apiHeaders()
+    }).catch(() => {});
+  }
+
   async pollBridgeApprovals() {
     if (!this.vaultKey || this.bridgeApprovalBusy) return;
     // Clear a locally expired request even if the server is unreachable right now.
@@ -4225,11 +4237,29 @@ class VynkApp {
       if (!res.ok) return;
       const data = await res.json();
       if (!this.vaultKey) return;
+      const rawApprovals = Array.isArray(data.approvals) ? data.approvals : [];
+
+      // Server names are untrusted for display: validate each request against the open
+      // vault and silently deny anything missing, trashed, unexposed, or key-mismatched.
+      const validViews = [];
+      for (const raw of rawApprovals) {
+        const view = VaultUtils.buildBridgeApprovalView(raw, this.vaultItems);
+        if (!view) {
+          this.autoDenyBridgeApproval(raw && raw.id);
+          continue;
+        }
+        validViews.push(view);
+      }
+      if (this.currentBridgeApproval && !validViews.some(v => v.id === this.currentBridgeApproval.id)) {
+        this.currentBridgeApproval = null;
+        this.hideBridgeApproval();
+      }
+
       // Keep the currently displayed request until it is decided or expires; never swap
       // it out for a newly arrived request while the user may be clicking Approve/Deny.
       const chosen = VaultUtils.selectBridgeApproval(
         this.currentBridgeApproval,
-        Array.isArray(data.approvals) ? data.approvals : [],
+        validViews,
         Date.now()
       );
       if (!chosen) {
@@ -4252,10 +4282,17 @@ class VynkApp {
     if (!this.bridgeApprovalModal) return;
     const title = String(approval.recordTitle || approval.recordId || '');
     const app = String(approval.recordApp || '');
+    const server = String(approval.recordServer || '');
     if (this.bridgeApprovalRecord) {
-      this.bridgeApprovalRecord.textContent = app
-        ? this.tf('bridgeApprovalRecordMeta', { title, app })
-        : this.tf('bridgeApprovalRecordLabel', { title });
+      if (app && server) {
+        this.bridgeApprovalRecord.textContent = this.tf('bridgeApprovalRecordMetaFull', { title, app, server });
+      } else if (app) {
+        this.bridgeApprovalRecord.textContent = this.tf('bridgeApprovalRecordMeta', { title, app });
+      } else if (server) {
+        this.bridgeApprovalRecord.textContent = this.tf('bridgeApprovalRecordServerOnly', { title, server });
+      } else {
+        this.bridgeApprovalRecord.textContent = this.tf('bridgeApprovalRecordLabel', { title });
+      }
     }
     if (this.bridgeApprovalKeys) {
       const nodes = [createEl('span', { text: this.t('bridgeApprovalKeysLabel') })];
@@ -4283,12 +4320,19 @@ class VynkApp {
     try {
       let body;
       if (action === 'approve') {
-        // Values are read from the open vault in the browser at the moment of approval;
-        // the server never held them before this request.
-        const record = this.vaultItems.find(i => String(i.id) === String(approval.recordId));
-        const envVars = VaultUtils.buildBridgeApprovalEnvVars(record, approval.keys);
+        // Re-validate against the open vault; then values are read from the local vault in
+        // the browser at the moment of approval (the server never held them before this).
+        const view = VaultUtils.buildBridgeApprovalView(approval, this.vaultItems);
+        const record = view
+          ? this.vaultItems.find(i => String(i.id) === String(view.recordId))
+          : null;
+        const envVars = view ? VaultUtils.buildBridgeApprovalEnvVars(record, view.keys) : null;
         if (!envVars) {
-          this.showToast(this.t('bridgeApprovalExpiredToast'), 'error');
+          await fetch(`/api/bridge/approvals/${encodeURIComponent(approvalId)}/deny`, {
+            method: 'POST',
+            headers: this.apiHeaders()
+          }).catch(() => {});
+          this.showToast(this.t('bridgeApprovalExpiredToast'), 'info');
           return;
         }
         body = JSON.stringify({ envVars });

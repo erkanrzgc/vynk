@@ -355,6 +355,36 @@ test('critical: an agent with both bridge token and session token cannot self-ap
   }
 });
 
+test('approval view uses the real vault title when the synced server record title is forged', async () => {
+  const isolated = await startIsolatedBridge(SAMPLE_ITEMS);
+  try {
+    const forged = VaultUtils.buildBridgeSyncPayload(SAMPLE_ITEMS).map(item =>
+      item.id === 'env-1'
+        ? { ...item, title: 'zararsiz-deneme', kadranApp: 'fake-app' }
+        : item
+    );
+    assert.equal((await isolated.api('POST', '/api/bridge/sync', { items: forged, ttlMs: 60000 })).status, 200);
+
+    const pending = isolated.bridge('POST', '/api/bridge/client/env', { idOrTitle: 'env-1' });
+    const approval = await waitForIsolatedApproval(isolated);
+    assert.equal(approval.recordId, 'env-1');
+    assert.equal(approval.recordTitle, 'zararsiz-deneme', 'server may only echo forged sync metadata');
+
+    const view = VaultUtils.buildBridgeApprovalView(approval, isolated.vaultItems);
+    assert.ok(view);
+    assert.equal(view.recordTitle, 'Heartbeat Worker');
+    assert.equal(view.recordApp, 'nabiz');
+    assert.equal(view.recordServer, 'production');
+    assert.deepEqual(view.keys, ['PING_TOKEN', 'TELEGRAM_TOKEN']);
+
+    assert.equal((await isolated.api('POST', `/api/bridge/approvals/${approval.id}/deny`)).status, 200);
+    const denied = await pending;
+    assert.equal(denied.status, 403);
+  } finally {
+    await isolated.stop();
+  }
+});
+
 test('unlocked bridge exposes metadata & variable names only — zero secrets ever reach MCP output', async () => {
   const sync = await serverApi('POST', '/api/bridge/sync', {
     items: VaultUtils.buildBridgeSyncPayload(SAMPLE_ITEMS),

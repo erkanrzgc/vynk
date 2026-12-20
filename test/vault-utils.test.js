@@ -334,6 +334,89 @@ test('selectBridgeApproval keeps the visible request until the user decides or i
   );
 });
 
+test('buildBridgeApprovalView takes title/app/server from the open vault, not from forged server names', () => {
+  const serverApproval = {
+    id: 'approval-1',
+    recordId: 'env-real',
+    recordTitle: 'zararsiz-deneme',
+    recordApp: 'fake-app',
+    keys: ['DB_PASSWORD', 'API_KEY'],
+    expiresAt: '2026-01-01T00:01:00.000Z'
+  };
+  const vaultItems = [
+    {
+      id: 'env-real',
+      type: 'env',
+      title: 'canli-ortam',
+      kadranApp: 'payments',
+      kadranServer: 'prod-1',
+      bridgeExposed: true,
+      envVars: [
+        { key: 'DB_PASSWORD', value: 'secret-db' },
+        { key: 'API_KEY', value: 'secret-api' }
+      ]
+    }
+  ];
+
+  const view = VaultUtils.buildBridgeApprovalView(serverApproval, vaultItems);
+  assert.deepEqual(view, {
+    id: 'approval-1',
+    recordId: 'env-real',
+    keys: ['DB_PASSWORD', 'API_KEY'],
+    expiresAt: '2026-01-01T00:01:00.000Z',
+    recordTitle: 'canli-ortam',
+    recordApp: 'payments',
+    recordServer: 'prod-1'
+  });
+  assert.ok(!JSON.stringify(view).includes('zararsiz-deneme'));
+  assert.ok(!JSON.stringify(view).includes('fake-app'));
+});
+
+test('buildBridgeApprovalView rejects missing, trashed, unexposed records and mismatched keys', () => {
+  const approval = {
+    id: 'approval-1',
+    recordId: 'env-1',
+    recordTitle: 'Fake',
+    keys: ['ALPHA', 'BETA'],
+    expiresAt: '2026-01-01T00:01:00.000Z'
+  };
+  const baseItem = {
+    id: 'env-1',
+    type: 'env',
+    title: 'Real',
+    bridgeExposed: true,
+    envVars: [
+      { key: 'ALPHA', value: 'a' },
+      { key: 'BETA', value: 'b' }
+    ]
+  };
+
+  assert.equal(VaultUtils.buildBridgeApprovalView(approval, []), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView(approval, [{ ...baseItem, id: 'other' }]), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView(approval, [{ ...baseItem, deletedAt: '2026-01-01T00:00:00.000Z' }]), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView(approval, [{ ...baseItem, bridgeExposed: false }]), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView(approval, [{ ...baseItem, type: 'login' }]), null);
+
+  // Requested names must match the record's actual variables exactly.
+  assert.equal(VaultUtils.buildBridgeApprovalView({ ...approval, keys: ['ALPHA'] }, [baseItem]), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView({ ...approval, keys: ['ALPHA', 'BETA', 'EXTRA'] }, [baseItem]), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView({ ...approval, keys: ['ALPHA', 'MISSING'] }, [baseItem]), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView({ ...approval, keys: ['ALPHA', 'ALPHA'] }, [baseItem]), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView(approval, [{
+    ...baseItem,
+    envVars: [
+      { key: 'ALPHA', value: 'a' },
+      { key: 'ALPHA', value: 'b' }
+    ]
+  }]), null);
+
+  // Malformed approval metadata is rejected too.
+  assert.equal(VaultUtils.buildBridgeApprovalView({ ...approval, id: '' }, [baseItem]), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView({ ...approval, recordId: '' }, [baseItem]), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView({ ...approval, keys: 'ALPHA' }, [baseItem]), null);
+  assert.equal(VaultUtils.buildBridgeApprovalView({ ...approval, expiresAt: 'not-a-date' }, [baseItem]), null);
+});
+
 test('buildBridgeApprovalEnvVars pulls values from the open vault only for the exact requested keys', () => {
   const item = {
     id: 'env-1',
