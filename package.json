@@ -1,0 +1,38 @@
+{
+  "name": "vynk",
+  "version": "1.0.0",
+  "description": "Zero-knowledge, local-first password & developer secrets manager with built-in TOTP, SSH/age keys, .env vault, and zero-leak MCP bridge",
+  "main": "server.js",
+  "bin": {
+    "vynk": "./vynk.js",
+    "vynk-mcp": "./mcp-server.js"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "up": "node vynk.js up",
+    "down": "node vynk.js down",
+    "restart": "node vynk.js restart",
+    "app": "start.bat",
+    "cli": "node vynk.js",
+    "mcp": "node mcp-server.js",
+    "test": "node --test"
+  },
+  "keywords": [
+    "vynk",
+    "password-manager",
+    "secrets-manager",
+    "zero-knowledge",
+    "totp",
+    "ssh",
+    "age",
+    "dotenv",
+    "mcp",
+    "sqlite",
+    "local-first"
+  ],
+  "author": "erkanrzgc",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13"
+  }
+}

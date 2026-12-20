@@ -1,0 +1,827 @@
+/**
+ * Vynk - Local Backend Server
+ * Uses Native Node.js HTTP + Native node:sqlite (Zero External Dependencies)
+ *
+ * Hardening:
+ * - Binds to 127.0.0.1 only (not reachable from the LAN)
+ * - No CORS; Host header must be localhost/127.0.0.1 (DNS rebinding protection)
+ * - Every /api request needs the per-start session token (X-Vault-Token header)
+ * - Optional ephemeral RAM-only MCP/CLI bridge uses a separate 0600 file token (X-Vynk-Bridge-Token)
+ *   and wipes automatically on vault lock, timeout, or process exit
+ * - POST bodies must be application/json (blocks no-preflight cross-site writes)
+ * - Only an allowlist of static assets is served (never data/ or source files)
+ */
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { pipeline } = require('node:stream');
+const { DatabaseSync } = require('node:sqlite');
+const { isValidVaultPayload, pickVaultFields, isTrashed, foldText, buildBridgeSyncPayload } = require('./vault-utils.js');
+const { restrictFilePermissions } = require('./node-security.js');
+
+const DEFAULT_PORT = Number(process.env.PORT) || 3000;
+const BIND_HOST = '127.0.0.1';
+const ROOT_DIR = __dirname;
+const FONTS_DIR = path.join(ROOT_DIR, 'fonts');
+const DEFAULT_DB_FILE = path.join(ROOT_DIR, 'data', 'vault.db');
+const DEFAULT_PID_FILE = path.join(ROOT_DIR, 'data', 'server.pid');
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_DRAIN_BYTES = 4 * MAX_BODY_BYTES;
+const TOKEN_PLACEHOLDER = '__SESSION_TOKEN__';
+const TOKEN_HEADER = 'x-vault-token';
+const BRIDGE_TOKEN_HEADER = 'x-vynk-bridge-token';
+const DEFAULT_BRIDGE_TTL_MS = 10 * 60 * 1000;
+const MAX_BRIDGE_TTL_MS = 60 * 60 * 1000;
+const DEFAULT_BRIDGE_APPROVAL_TTL_MS = 60 * 1000;
+const MAX_PENDING_BRIDGE_APPROVALS = 20;
+const SNAPSHOT_HEADER = 'x-vault-snapshot';
+const DEFAULT_MAX_SNAPSHOTS = 50;
+// Rapid successive saves are coalesced into one snapshot unless the client forces one
+const DEFAULT_SNAPSHOT_INTERVAL_MS = 60 * 1000;
+const HISTORY_ENTRY_RE = /^\/api\/vault\/history\/(\d{1,12})$/;
+const BRIDGE_APPROVAL_ACTION_RE = /^\/api\/bridge\/approvals\/([a-f0-9]{16,64})\/(approve|deny)$/;
+
+const STATIC_FILES = new Map([
+  ['/', 'index.html'],
+  ['/index.html', 'index.html'],
+  ['/app.js', 'app.js'],
+  ['/crypto.js', 'crypto.js'],
+  ['/totp.js', 'totp.js'],
+  ['/infra-utils.js', 'infra-utils.js'],
+  ['/dot-matrix.js', 'dot-matrix.js'],
+  ['/static-i18n.js', 'static-i18n.js'],
+  ['/vault-utils.js', 'vault-utils.js'],
+  ['/wordlist.js', 'wordlist.js'],
+  ['/style.css', 'style.css'],
+  ['/assets/hands-sheet.webp', path.join('assets', 'hands-sheet.webp')]
+]);
+const FONT_PATH_RE = /^\/fonts\/([a-z0-9-]+\.woff2)$/;
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.webp': 'image/webp'
+};
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'none'"
+  ].join('; '),
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin'
+};
+
+class HttpError extends Error {
+  constructor(status, message, details = null) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, { ...SECURITY_HEADERS, ...headers });
+  res.end(body);
+}
+
+function sendJson(res, status, obj, extraHeaders = {}) {
+  send(res, status, JSON.stringify(obj), {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders
+  });
+}
+
+function isAllowedHost(hostHeader, port) {
+  return hostHeader === `localhost:${port}` || hostHeader === `127.0.0.1:${port}`;
+}
+
+function hasValidToken(req, token, headerName = TOKEN_HEADER) {
+  if (!token) return false;
+  const provided = Buffer.from(String(req.headers[headerName] || ''), 'utf8');
+  const expected = Buffer.from(token, 'utf8');
+  return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+}
+
+function isJsonRequest(req) {
+  const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  return type === 'application/json';
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const declaredLength = Number(req.headers['content-length'] || 0);
+    if (declaredLength > MAX_BODY_BYTES) {
+      reject(new HttpError(413, 'Kasa verisi çok büyük'));
+      return;
+    }
+
+    const chunks = [];
+    let received = 0;
+    req.on('data', chunk => {
+      received += chunk.length;
+      if (received > MAX_DRAIN_BYTES) {
+        req.destroy(); // abusive stream: stop reading entirely
+        return;
+      }
+      // Past the limit we keep draining (without buffering) so the client gets a real 413
+      if (received <= MAX_BODY_BYTES) chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (received > MAX_BODY_BYTES) {
+        reject(new HttpError(413, 'Kasa verisi çok büyük'));
+        return;
+      }
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(text ? JSON.parse(text) : {});
+      } catch {
+        reject(new HttpError(400, 'Geçersiz kasa verisi'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function createVaultStore(dbFile, { maxSnapshots = DEFAULT_MAX_SNAPSHOTS, snapshotIntervalMs = DEFAULT_SNAPSHOT_INTERVAL_MS } = {}) {
+  fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+  const db = new DatabaseSync(dbFile);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS vault_storage (
+      key TEXT PRIMARY KEY,
+      payload TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS vault_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      payload TEXT NOT NULL,
+      saved_at TEXT NOT NULL
+    );
+  `);
+
+  const selectStmt = db.prepare("SELECT payload FROM vault_storage WHERE key = 'current'");
+  const upsertStmt = db.prepare(`
+    INSERT INTO vault_storage (key, payload, updated_at)
+    VALUES ('current', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at
+  `);
+  const deleteStmt = db.prepare("DELETE FROM vault_storage WHERE key = 'current'");
+  const latestSnapshotStmt = db.prepare('SELECT saved_at FROM vault_history ORDER BY id DESC LIMIT 1');
+  const insertSnapshotStmt = db.prepare('INSERT INTO vault_history (payload, saved_at) VALUES (?, ?)');
+  const pruneSnapshotsStmt = db.prepare(
+    'DELETE FROM vault_history WHERE id NOT IN (SELECT id FROM vault_history ORDER BY id DESC LIMIT ?)'
+  );
+  const listSnapshotsStmt = db.prepare('SELECT id, payload, saved_at FROM vault_history ORDER BY id DESC');
+  const getSnapshotStmt = db.prepare('SELECT payload FROM vault_history WHERE id = ?');
+  const clearSnapshotsStmt = db.prepare('DELETE FROM vault_history');
+
+  function shouldSnapshot(force, nowMs) {
+    if (force) return true;
+    const latest = latestSnapshotStmt.get();
+    return !latest || nowMs - Date.parse(latest.saved_at) >= snapshotIntervalMs;
+  }
+
+  return {
+    read() {
+      const row = selectStmt.get();
+      return row ? JSON.parse(row.payload) : null;
+    },
+    // The version being replaced is kept in vault_history (still encrypted) before the overwrite
+    write(payload, { forceSnapshot = false } = {}) {
+      const nextText = JSON.stringify(payload);
+      const now = new Date();
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const current = selectStmt.get();
+        if (current && current.payload !== nextText && shouldSnapshot(forceSnapshot, now.getTime())) {
+          insertSnapshotStmt.run(current.payload, now.toISOString());
+          pruneSnapshotsStmt.run(maxSnapshots);
+        }
+        upsertStmt.run(nextText, now.toISOString());
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    },
+    listSnapshots() {
+      return listSnapshotsStmt.all().map(row => {
+        let updatedAt = null;
+        try {
+          updatedAt = JSON.parse(row.payload).updatedAt || null;
+        } catch {
+          // a corrupt row is still listed so it can be cleared
+        }
+        return { id: Number(row.id), savedAt: row.saved_at, updatedAt };
+      });
+    },
+    readSnapshot(id) {
+      const row = getSnapshotStmt.get(id);
+      return row ? JSON.parse(row.payload) : null;
+    },
+    clearSnapshots() {
+      clearSnapshotsStmt.run();
+    },
+    wipe() {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        deleteStmt.run();
+        clearSnapshotsStmt.run();
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    },
+    close() {
+      db.close();
+    }
+  };
+}
+
+function toSafeMetadataItem(item) {
+  const envVars = Array.isArray(item.envVars) ? item.envVars : [];
+  const envKeys = Array.isArray(item.envKeys)
+    ? item.envKeys.filter(k => typeof k === 'string')
+    : envVars.filter(e => e && typeof e.key === 'string').map(e => e.key);
+  return {
+    id: String(item.id || ''),
+    type: String(item.type || 'login'),
+    title: String(item.title || ''),
+    tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
+    url: String(item.url || ''),
+    username: String(item.username || ''),
+    sshHost: String(item.sshHost || ''),
+    sshRole: String(item.sshRole || ''),
+    sshDeployApps: String(item.sshDeployApps || ''),
+    sshFingerprint: String(item.sshFingerprint || ''),
+    agePublicKey: String(item.agePublicKey || ''),
+    projectApp: String(item.kadranApp || ''),
+    projectTarget: String(item.kadranServer || ''),
+    envKeys,
+    bridgeExposed: Boolean(item.bridgeExposed),
+    hasPassword: Boolean(item.hasPassword),
+    hasTotp: Boolean(item.hasTotp),
+    isFavorite: Boolean(item.isFavorite),
+    updatedAt: String(item.updatedAt || item.createdAt || '')
+  };
+}
+
+// Ephemeral RAM-only bridge for local CLI (`vynk`) and Approval-Gated MCP (`mcp-server.js`).
+// Disabled by default; never touches SQLite; wipes on lock, expiry, or process exit.
+// Value requests are parked in a pending approval queue until the unlocked Vynk UI allows or denies
+// them. Approvals are single-use and short-lived, and only expose env records explicitly marked
+// `bridgeExposed`.
+function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
+  let activeItems = null;
+  let bridgeToken = null;
+  let expiryTimer = null;
+  let expiresAtIso = null;
+  const pendingApprovals = new Map();
+  const effectiveApprovalTtlMs = Math.min(
+    5 * 60 * 1000,
+    Math.max(20, Number(approvalTtlMs) || DEFAULT_BRIDGE_APPROVAL_TTL_MS)
+  );
+
+  function removeTokenFile() {
+    try {
+      if (fs.existsSync(bridgeFile)) fs.unlinkSync(bridgeFile);
+    } catch {
+      // ignore already-removed file
+    }
+  }
+
+  function cancelAllApprovals(status, message) {
+    for (const approval of Array.from(pendingApprovals.values())) {
+      if (approval.timer) clearTimeout(approval.timer);
+      approval.reject(new HttpError(status, message));
+    }
+    pendingApprovals.clear();
+  }
+
+  removeTokenFile(); // clean any stale file from an earlier crashed process
+
+  function lock() {
+    const hadPending = pendingApprovals.size > 0;
+    activeItems = null;
+    bridgeToken = null;
+    expiresAtIso = null;
+    if (expiryTimer) {
+      clearTimeout(expiryTimer);
+      expiryTimer = null;
+    }
+    if (hadPending) {
+      cancelAllApprovals(423, 'Vynk köprüsü kilitlendi; onay isteği iptal edildi.');
+    }
+    removeTokenFile();
+  }
+
+  function sync(rawItems, rawTtlMs) {
+    if (!Array.isArray(rawItems)) throw new HttpError(400, 'Geçersiz köprü verisi');
+    const ttlMs = Math.min(
+      MAX_BRIDGE_TTL_MS,
+      Math.max(15000, Number(rawTtlMs) || DEFAULT_BRIDGE_TTL_MS)
+    );
+
+    if (!bridgeToken) {
+      bridgeToken = crypto.randomBytes(32).toString('hex');
+    }
+    // Defense in depth: even if the browser sends full records, the server only retains metadata
+    // plus env values for records explicitly exposed to the bridge.
+    activeItems = buildBridgeSyncPayload(rawItems);
+    expiresAtIso = new Date(Date.now() + ttlMs).toISOString();
+
+    if (expiryTimer) clearTimeout(expiryTimer);
+    expiryTimer = setTimeout(lock, ttlMs);
+    if (typeof expiryTimer.unref === 'function') expiryTimer.unref();
+
+    fs.mkdirSync(path.dirname(bridgeFile), { recursive: true });
+    const tokenPayload = JSON.stringify({
+      port: getPort(),
+      token: bridgeToken,
+      expiresAt: expiresAtIso
+    });
+    // Tighten permissions/ACL before writing the token so it is never readable under inherited ACLs.
+    const tokenFd = fs.openSync(bridgeFile, 'w', 0o600);
+    try {
+      try {
+        restrictFilePermissions(bridgeFile);
+      } catch (err) {
+        console.error('Köprü anahtar dosyası izinleri sıkılaştırılamadı:', err.message);
+      }
+      fs.writeSync(tokenFd, tokenPayload, null, 'utf8');
+    } finally {
+      fs.closeSync(tokenFd);
+    }
+
+    return {
+      enabled: true,
+      itemCount: activeItems.length,
+      expiresAt: expiresAtIso
+    };
+  }
+
+  function status() {
+    return {
+      enabled: Boolean(bridgeToken && activeItems),
+      itemCount: activeItems ? activeItems.length : 0,
+      expiresAt: expiresAtIso
+    };
+  }
+
+  function verifyClientRequest(req) {
+    if (!bridgeToken || !activeItems) {
+      throw new HttpError(423, 'Vynk köprüsü kilitli. Vynk Ayarlar ekranından MCP & CLI Köprüsünü etkinleştirin.');
+    }
+    if (!hasValidToken(req, bridgeToken, BRIDGE_TOKEN_HEADER)) {
+      throw new HttpError(401, 'Geçersiz köprü anahtarı');
+    }
+  }
+
+  function listMetadata() {
+    return (activeItems || []).map(toSafeMetadataItem);
+  }
+
+  function resolveEnvRecord(query) {
+    if (typeof query !== 'string' || !query.trim()) {
+      throw new HttpError(400, 'Kayıt kimliği veya başlığı gerekli');
+    }
+    const needle = query.trim();
+    const folded = foldText(needle);
+    const envItems = (activeItems || []).filter(i => i.type === 'env');
+
+    // Exact-only matching: id, folded title, or folded app name. Never fuzzy/substring match.
+    const matches = envItems.filter(i =>
+      i.id === needle ||
+      (i.title && foldText(i.title) === folded) ||
+      (i.kadranApp && foldText(i.kadranApp) === folded)
+    );
+
+    if (matches.length === 0) {
+      throw new HttpError(404, `Eşleşen .env kaydı bulunamadı: ${needle}`);
+    }
+    if (matches.length > 1) {
+      const candidates = matches.map(i => ({
+        id: String(i.id),
+        title: String(i.title || ''),
+        app: String(i.kadranApp || '')
+      }));
+      throw new HttpError(
+        409,
+        `Birden fazla eşleşen .env kaydı var: ${candidates.map(c => `${c.title} (${c.id})`).join(', ')}. Kayıt kimliğiyle belirtin.`,
+        { candidates }
+      );
+    }
+    return matches[0];
+  }
+
+  function toEnvRecord(item) {
+    return {
+      id: String(item.id),
+      title: String(item.title || ''),
+      app: String(item.kadranApp || ''),
+      target: String(item.kadranServer || ''),
+      envVars: (Array.isArray(item.envVars) ? item.envVars : [])
+        .filter(e => e && typeof e.key === 'string' && typeof e.value === 'string')
+        .map(e => ({ key: e.key, value: e.value }))
+    };
+  }
+
+  function findEnvRecord(query) {
+    const match = resolveEnvRecord(query);
+    if (match.bridgeExposed !== true) {
+      throw new HttpError(403, `"${match.title || match.id}" kaydı köprüye açık değil. Vynk'te düzenleyip "Köprüye aç" seçeneğini işaretleyin.`);
+    }
+    return toEnvRecord(match);
+  }
+
+  function requestEnvAccess(query) {
+    const match = resolveEnvRecord(query);
+    if (match.bridgeExposed !== true) {
+      throw new HttpError(403, `"${match.title || match.id}" kaydı köprüye açık değil. Vynk'te düzenleyip "Köprüye aç" seçeneğini işaretleyin.`);
+    }
+    if (pendingApprovals.size >= MAX_PENDING_BRIDGE_APPROVALS) {
+      throw new HttpError(429, 'Çok fazla bekleyen köprü onayı var. Vynk ekranındaki istekleri yanıtlayın.');
+    }
+
+    const id = crypto.randomBytes(16).toString('hex');
+    const now = Date.now();
+    const expiresAt = now + effectiveApprovalTtlMs;
+    const keys = (Array.isArray(match.envVars) ? match.envVars : [])
+      .filter(e => e && typeof e.key === 'string' && typeof e.value === 'string')
+      .map(e => e.key);
+
+    return new Promise((resolve, reject) => {
+      const approval = {
+        id,
+        recordId: String(match.id),
+        recordTitle: String(match.title || ''),
+        recordApp: String(match.kadranApp || ''),
+        keys,
+        createdAt: new Date(now).toISOString(),
+        expiresAt: new Date(expiresAt).toISOString(),
+        settled: false,
+        timer: null,
+        resolve,
+        reject: err => {
+          if (approval.settled) return;
+          approval.settled = true;
+          reject(err);
+        }
+      };
+      approval.timer = setTimeout(() => {
+        if (approval.settled) return;
+        pendingApprovals.delete(id);
+        approval.reject(new HttpError(408, 'Köprü değer isteğinin onay süresi doldu.'));
+      }, effectiveApprovalTtlMs);
+      if (typeof approval.timer.unref === 'function') approval.timer.unref();
+      pendingApprovals.set(id, approval);
+    });
+  }
+
+  function listApprovals() {
+    return Array.from(pendingApprovals.values()).map(a => ({
+      id: a.id,
+      recordId: a.recordId,
+      recordTitle: a.recordTitle,
+      recordApp: a.recordApp,
+      keys: a.keys.slice(),
+      createdAt: a.createdAt,
+      expiresAt: a.expiresAt
+    }));
+  }
+
+  function decideApproval(id, action) {
+    const approval = pendingApprovals.get(id);
+    if (!approval) {
+      throw new HttpError(404, 'Onay isteği bulunamadı veya zaten kullanıldı.');
+    }
+    pendingApprovals.delete(id);
+    if (approval.timer) clearTimeout(approval.timer);
+
+    if (action === 'deny') {
+      approval.reject(new HttpError(403, `Köprü değer isteği kullanıcı tarafından reddedildi: ${approval.recordTitle || approval.recordId}`));
+      return { id, approved: false, recordId: approval.recordId };
+    }
+
+    // Re-check current bridge state at approval time so revocation/exposure changes take effect.
+    if (!bridgeToken || !activeItems) {
+      approval.reject(new HttpError(423, 'Vynk köprüsü kilitlendi; onay isteği iptal edildi.'));
+      return { id, approved: false, recordId: approval.recordId };
+    }
+    const current = activeItems.find(i => i.type === 'env' && String(i.id) === approval.recordId);
+    if (!current || current.bridgeExposed !== true) {
+      approval.reject(new HttpError(403, 'Kayıt artık köprüye açık değil; onay iptal edildi.'));
+      return { id, approved: false, recordId: approval.recordId };
+    }
+    approval.resolve(toEnvRecord(current));
+    return { id, approved: true, recordId: approval.recordId };
+  }
+
+  return {
+    lock,
+    sync,
+    status,
+    verifyClientRequest,
+    listMetadata,
+    findEnvRecord,
+    requestEnvAccess,
+    listApprovals,
+    decideApproval
+  };
+}
+
+async function handleBridgeClientApi(req, res, pathname, bridge) {
+  if (pathname === '/api/bridge/client/ping') {
+    if (req.method !== 'GET') throw new HttpError(405, 'Desteklenmeyen istek');
+    sendJson(res, 200, bridge.status());
+    return;
+  }
+
+  bridge.verifyClientRequest(req);
+
+  if (pathname === '/api/bridge/client/metadata') {
+    if (req.method !== 'GET') throw new HttpError(405, 'Desteklenmeyen istek');
+    sendJson(res, 200, { items: bridge.listMetadata() });
+    return;
+  }
+
+  if (pathname === '/api/bridge/client/env') {
+    if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
+    if (!isJsonRequest(req)) throw new HttpError(415, 'JSON bekleniyor');
+    const body = await readJsonBody(req);
+    // Parks the request in the Vynk UI approval queue and resolves single-use after approval.
+    const record = await bridge.requestEnvAccess(body.idOrTitle);
+    sendJson(res, 200, record);
+    return;
+  }
+
+  throw new HttpError(404, 'Bulunamadı');
+}
+
+async function handleApi(req, res, pathname, store, bridge) {
+  if (pathname === '/api/vault') {
+    if (req.method === 'GET') {
+      const payload = store.read();
+      sendJson(res, 200, payload ? { exists: true, ...payload } : { exists: false });
+      return;
+    }
+    if (req.method === 'POST') {
+      if (!isJsonRequest(req)) throw new HttpError(415, 'JSON bekleniyor');
+      const payload = await readJsonBody(req);
+      if (!isValidVaultPayload(payload)) throw new HttpError(400, 'Geçersiz kasa verisi');
+      const forceSnapshot = String(req.headers[SNAPSHOT_HEADER] || '').toLowerCase() === 'force';
+      store.write(pickVaultFields(payload), { forceSnapshot });
+      sendJson(res, 200, { success: true, savedAt: new Date().toISOString() });
+      return;
+    }
+    throw new HttpError(405, 'Desteklenmeyen istek');
+  }
+
+  if (pathname === '/api/vault/history') {
+    if (req.method !== 'GET') throw new HttpError(405, 'Desteklenmeyen istek');
+    sendJson(res, 200, { entries: store.listSnapshots() });
+    return;
+  }
+
+  if (pathname === '/api/vault/history/clear') {
+    if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
+    store.clearSnapshots();
+    sendJson(res, 200, { success: true });
+    return;
+  }
+
+  const historyMatch = HISTORY_ENTRY_RE.exec(pathname);
+  if (historyMatch) {
+    if (req.method !== 'GET') throw new HttpError(405, 'Desteklenmeyen istek');
+    const snapshot = store.readSnapshot(Number(historyMatch[1]));
+    if (!snapshot) throw new HttpError(404, 'Sürüm bulunamadı');
+    sendJson(res, 200, pickVaultFields(snapshot));
+    return;
+  }
+
+  if (pathname === '/api/vault/wipe') {
+    if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
+    bridge.lock();
+    store.wipe();
+    sendJson(res, 200, { success: true });
+    return;
+  }
+
+  if (pathname === '/api/bridge/status') {
+    if (req.method !== 'GET') throw new HttpError(405, 'Desteklenmeyen istek');
+    sendJson(res, 200, bridge.status());
+    return;
+  }
+
+  if (pathname === '/api/bridge/sync') {
+    if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
+    if (!isJsonRequest(req)) throw new HttpError(415, 'JSON bekleniyor');
+    const body = await readJsonBody(req);
+    sendJson(res, 200, bridge.sync(body.items, body.ttlMs));
+    return;
+  }
+
+  if (pathname === '/api/bridge/lock') {
+    if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
+    bridge.lock();
+    sendJson(res, 200, { enabled: false });
+    return;
+  }
+
+  if (pathname === '/api/bridge/approvals') {
+    if (req.method !== 'GET') throw new HttpError(405, 'Desteklenmeyen istek');
+    sendJson(res, 200, { approvals: bridge.listApprovals() });
+    return;
+  }
+
+  const approvalMatch = BRIDGE_APPROVAL_ACTION_RE.exec(pathname);
+  if (approvalMatch) {
+    if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
+    sendJson(res, 200, bridge.decideApproval(approvalMatch[1], approvalMatch[2]));
+    return;
+  }
+
+  throw new HttpError(404, 'Bulunamadı');
+}
+
+function resolveStaticFile(pathname) {
+  if (STATIC_FILES.has(pathname)) {
+    return path.join(ROOT_DIR, STATIC_FILES.get(pathname));
+  }
+  const fontMatch = FONT_PATH_RE.exec(pathname);
+  return fontMatch ? path.join(FONTS_DIR, fontMatch[1]) : null;
+}
+
+function serveStatic(req, res, pathname, token) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    throw new HttpError(405, 'Desteklenmeyen istek');
+  }
+
+  const filePath = resolveStaticFile(pathname);
+  if (!filePath || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    throw new HttpError(404, 'Dosya bulunamadı.');
+  }
+
+  const contentType = MIME_TYPES[path.extname(filePath).toLowerCase()];
+
+  if (filePath.endsWith('index.html')) {
+    // The token is generated per server start, so the page must never be cached
+    const html = fs.readFileSync(filePath, 'utf8').replace(TOKEN_PLACEHOLDER, token);
+    send(res, 200, req.method === 'HEAD' ? undefined : html, {
+      'Content-Type': contentType,
+      'Cache-Control': 'no-store'
+    });
+    return;
+  }
+
+  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  // pipeline handles read errors (e.g. file removed after stat) instead of crashing the process
+  pipeline(fs.createReadStream(filePath), res, err => {
+    if (err) {
+      console.error('Statik dosya gönderilemedi:', err.code || err.message);
+      res.destroy();
+    }
+  });
+}
+
+function parsePathname(rawUrl, port) {
+  try {
+    return new URL(rawUrl, `http://localhost:${port}`).pathname;
+  } catch {
+    throw new HttpError(400, 'Geçersiz istek');
+  }
+}
+
+function createServer({ dbFile = DEFAULT_DB_FILE, bridgeFile, token, maxSnapshots, snapshotIntervalMs, approvalTtlMs }) {
+  if (typeof token !== 'string' || token.length < 32) {
+    throw new Error('createServer: a session token of at least 32 characters is required');
+  }
+
+  const resolvedBridgeFile = bridgeFile || path.join(path.dirname(dbFile), 'bridge.token');
+  const store = createVaultStore(dbFile, { maxSnapshots, snapshotIntervalMs });
+  let server;
+  const bridge = createBridgeBroker(
+    resolvedBridgeFile,
+    () => (server && server.address() ? server.address().port : DEFAULT_PORT),
+    { approvalTtlMs }
+  );
+
+  server = http.createServer(async (req, res) => {
+    try {
+      const { port } = server.address();
+      if (!isAllowedHost(req.headers.host, port)) {
+        throw new HttpError(403, 'Erişim reddedildi');
+      }
+
+      const pathname = parsePathname(req.url, port);
+
+      if (pathname.startsWith('/api/bridge/client/')) {
+        await handleBridgeClientApi(req, res, pathname, bridge);
+        return;
+      }
+
+      if (pathname === '/api' || pathname.startsWith('/api/')) {
+        if (!hasValidToken(req, token)) throw new HttpError(401, 'Yetkisiz istek');
+        await handleApi(req, res, pathname, store, bridge);
+        return;
+      }
+
+      serveStatic(req, res, pathname, token);
+    } catch (err) {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      if (err instanceof HttpError) {
+        // A rejected oversized body may still be in flight; never reuse that socket
+        const headers = err.status === 413 ? { Connection: 'close' } : {};
+        const payload = { error: err.message, ...(err.details && typeof err.details === 'object' ? err.details : {}) };
+        sendJson(res, err.status, payload, headers);
+        return;
+      }
+      console.error('İstek işlenemedi:', err);
+      sendJson(res, 500, { error: 'Beklenmeyen bir hata oluştu' });
+    }
+  });
+
+  server.on('close', () => {
+    bridge.lock();
+    store.close();
+  });
+  return server;
+}
+
+module.exports = { createServer };
+
+if (require.main === module) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const server = createServer({ dbFile: DEFAULT_DB_FILE, token });
+
+  const removeOwnPidFile = () => {
+    try {
+      const raw = fs.readFileSync(DEFAULT_PID_FILE, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.pid === process.pid) {
+        fs.unlinkSync(DEFAULT_PID_FILE);
+      }
+    } catch {
+      // already absent or owned by another instance
+    }
+  };
+
+  const cleanExit = () => {
+    removeOwnPidFile();
+    server.close(() => process.exit(0));
+  };
+  process.on('exit', removeOwnPidFile);
+  process.on('SIGINT', cleanExit);
+  process.on('SIGTERM', cleanExit);
+
+  server.on('error', err => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`Port ${DEFAULT_PORT} zaten kullanımda. Vynk zaten açık olabilir veya başka bir program bu portu kullanıyor.`);
+    } else {
+      console.error('Sunucu başlatılamadı:', err.message);
+    }
+    process.exit(1);
+  });
+
+  server.listen(DEFAULT_PORT, BIND_HOST, () => {
+    try {
+      fs.mkdirSync(path.dirname(DEFAULT_PID_FILE), { recursive: true });
+      fs.writeFileSync(
+        DEFAULT_PID_FILE,
+        JSON.stringify({ pid: process.pid, port: DEFAULT_PORT, startedAt: new Date().toISOString() }),
+        { encoding: 'utf8', mode: 0o600 }
+      );
+    } catch {
+      // non-fatal
+    }
+    console.log(`=======================================================`);
+    console.log(`🛡️  Vynk Yerel Sunucusu Başlatıldı`);
+    console.log(`👉  URL: http://localhost:${DEFAULT_PORT}`);
+    console.log(`📁  SQLite Veritabanı: ${DEFAULT_DB_FILE}`);
+    console.log(`=======================================================`);
+  });
+}

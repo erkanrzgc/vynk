@@ -1,0 +1,1018 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>vynk — Sıfır Bilgi Yerel Parola ve Sır Yöneticisi</title>
+  <meta name="description" content="Bilgisayarınızda çalışan, çevrimdışı ve şifreli parola yöneticisi.">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
+  <!-- Replaced by the local server on every start; authorizes /api requests -->
+  <meta name="session-token" content="__SESSION_TOKEN__">
+
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ========================================================================
+       AUTH / MASTER LOCK OVERLAY — WEB-APP DOT-MATRIX VAULT GATE
+       ======================================================================== -->
+  <section id="authOverlay" class="auth-overlay hero">
+    <canvas id="dots" aria-hidden="true"></canvas>
+    <div class="hero-bottom-fade" aria-hidden="true"></div>
+
+    <!-- Balanced 3-Zone Header: Left `vynk` Wordmark · Center Frosted Icon Dock · Right Controls -->
+    <header class="hero-nav">
+      <div class="hero-nav-left">
+        <span class="hero-brand wordmark">vynk</span>
+      </div>
+
+      <nav class="hero-dock" aria-label="vynk Modules">
+        <button type="button" class="hero-dock-pill" data-hero-topic="vault">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="12" cy="11.5" r="2.2"/><path d="M12 13.7v2.3"/></svg>
+          <span id="txtHeroDockVault">Kasa</span>
+        </button>
+        <button type="button" class="hero-dock-pill" data-hero-topic="totp">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5"/><path d="M9.5 2h5"/></svg>
+          <span id="txtHeroDockTotp">Doğrulayıcı</span>
+        </button>
+        <button type="button" class="hero-dock-pill" data-hero-topic="ssh">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+          <span id="txtHeroDockSsh">SSH &amp; Anahtar</span>
+        </button>
+        <button type="button" class="hero-dock-pill" data-hero-topic="secrets">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/></svg>
+          <span id="txtHeroDockSecrets">Sırlar</span>
+        </button>
+        <button type="button" class="hero-dock-pill" data-hero-topic="timemachine">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+          <span id="txtHeroDockTm">Zaman Makinesi</span>
+        </button>
+      </nav>
+
+      <div class="hero-nav-actions">
+        <button type="button" id="btnHeroToggleTheme" class="hero-util-btn" title="Tema Değiştir (Açık/Koyu)">
+          <span id="txtHeroTheme">◐</span>
+        </button>
+        <button type="button" id="btnHeroToggleLang" class="hero-util-btn" title="Dil / Language">
+          <span id="txtHeroLang">TR</span>
+        </button>
+        <button type="button" class="hero-signin-pill" data-focus-auth title="127.0.0.1 Local Loopback">
+          <span class="loopback-dot"></span>
+          <span>127.0.0.1</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Centered Editorial Lockup + Single Inline Rainbow-Underglow Capsule -->
+    <div id="authCard" class="hero-copy auth-card">
+
+      <!-- State 1: Setup Vault (First Time — 2-step single-pill capsule, zero vertical bloat) -->
+      <div id="setupFormSection" style="display: none;">
+        <h1 class="hero-headline">
+          <span class="hero-h1-muted" id="txtSetupKicker">Hiçbir Sır</span>
+          <span class="hero-h1-ink" id="txtSetupTitle">Dışarı Çıkmaz.</span>
+        </h1>
+        <p id="txtSetupDesc" class="hero-subline">Bulut yok, hesap yok, izleme yok. Yerel kasanı mühürlemek için bir ana parola belirle.</p>
+
+        <form id="setupForm" class="hero-capsule-form" novalidate>
+          <!-- Step 1: Choose Master Password -->
+          <div id="setupStep1" class="hero-capsule-step">
+            <label for="setupPassword" id="lblSetupPass" class="sr-only">Ana Parola</label>
+            <div class="hero-capsule-glow">
+              <div class="hero-capsule">
+                <input type="password" id="setupPassword" placeholder="Ana parola belirle (12+ karakter)" autocomplete="new-password">
+                <button type="button" class="capsule-eye toggle-password-visibility" data-target="setupPassword" title="Göster/Gizle">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+                <button type="button" id="btnSetupNext" class="capsule-submit">
+                  <span id="txtBtnSetupNext">İleri</span>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="strength-meter-bar hero-strength-bar">
+              <div id="setupStrengthFill" class="strength-fill"></div>
+            </div>
+          </div>
+
+          <!-- Step 2: Confirm Master Password (same 1-pill height!) -->
+          <div id="setupStep2" class="hero-capsule-step" hidden>
+            <label for="setupConfirmPassword" id="lblSetupConfirm" class="sr-only">Ana Parola (Tekrar)</label>
+            <div class="hero-capsule-glow">
+              <div class="hero-capsule">
+                <button type="button" id="btnSetupBack" class="capsule-back" title="Geri">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                </button>
+                <input type="password" id="setupConfirmPassword" placeholder="Ana parolayı tekrar gir" autocomplete="new-password">
+                <button type="submit" id="btnCreateVault" class="capsule-submit">
+                  <span id="txtBtnCreate">Mühürle</span>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <p class="hero-warning-note">
+            <span id="txtSetupWarning">Sıfır bilgi mimarisi — ana parolanı unutursan kasa kurtarılamaz.</span>
+          </p>
+        </form>
+      </div>
+
+      <!-- State 2: Unlock Existing Vault (Single rainbow-underglow pill right between the hands) -->
+      <div id="unlockFormSection">
+        <h1 class="hero-headline">
+          <span class="hero-h1-muted" id="txtUnlockKicker">Tüm Sırların</span>
+          <span class="hero-h1-ink" id="txtUnlockTitle">Kendi Elinde.</span>
+        </h1>
+        <p id="txtUnlockDesc" class="hero-subline">Bulut yok, hesap yok, izleme yok. Devam etmek için ana parolanı gir.</p>
+
+        <form id="unlockForm" class="hero-capsule-form">
+          <label for="unlockPassword" id="lblUnlockPass" class="sr-only">Ana Parola</label>
+          <div class="hero-capsule-glow">
+            <div class="hero-capsule">
+              <input type="password" id="unlockPassword" placeholder="Ana parolanı gir..." required autofocus autocomplete="current-password">
+              <button type="button" class="capsule-eye toggle-password-visibility" data-target="unlockPassword" title="Göster/Gizle">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+              <button type="submit" id="btnUnlockVault" class="capsule-submit">
+                <span id="txtBtnUnlock">Aç</span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              </button>
+            </div>
+          </div>
+        </form>
+
+        <div class="auth-footer">
+          <button type="button" id="btnRevertRestore" class="reset-link revert-link" hidden>
+            Yedek Öncesi Kasaya Geri Dön
+          </button>
+          <button type="button" id="btnResetVaultPrompt" class="reset-link">
+            Kasayı Sıfırla
+          </button>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Interactive Floating Architectural Inspector Card (opens on top/bottom pill click) -->
+    <div id="heroInspector" class="hero-inspector" hidden>
+      <div class="hero-inspector-head">
+        <span id="heroInspectorBadge" class="hero-inspector-spec">AES-256-GCM</span>
+        <span id="heroInspectorRoute" class="hero-inspector-route"></span>
+        <button type="button" id="btnCloseHeroInspector" class="hero-inspector-close" aria-label="Kapat">×</button>
+      </div>
+      <div class="hero-inspector-title" id="heroInspectorTitle">İki Katmanlı Kasa Şifrelemesi</div>
+      <p class="hero-inspector-desc" id="heroInspectorDesc"></p>
+    </div>
+
+    <!-- Clickable Bottom Cryptographic & Protocol Strip (with dedicated authentic vector marks) -->
+    <div class="hero-logos" aria-label="Security Architecture">
+      <button type="button" class="hero-protocol-pill" data-hero-topic="aes">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="1.9"/><path d="M12 12.9v2.6"/></svg>
+        <span>AES-256-GCM</span>
+      </button>
+      <button type="button" class="hero-protocol-pill" data-hero-topic="pbkdf2">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>
+        <span>PBKDF2 · 600K</span>
+      </button>
+      <button type="button" class="hero-protocol-pill" data-hero-topic="rfc6238">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v2"/><path d="m19.07 4.93-1.41 1.41"/><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.4 1.4"/></svg>
+        <span>RFC 6238 TOTP</span>
+      </button>
+      <button type="button" class="hero-protocol-pill" data-hero-topic="openssh">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><polyline points="7.5 9.5 10.5 12.5 7.5 15.5"/><line x1="12.5" y1="15.5" x2="16.5" y2="15.5"/></svg>
+        <span>OpenSSH &amp; age</span>
+      </button>
+      <button type="button" class="hero-protocol-pill" data-hero-topic="sqlite">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/><line x1="16" y1="8" x2="2" y2="22"/><line x1="17.5" y1="15" x2="9" y2="15"/></svg>
+        <span>SQLite</span>
+      </button>
+      <button type="button" class="hero-protocol-pill" data-hero-topic="mcp">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V3"/><path d="M15 8V3"/><path d="M18 8v4a6 6 0 0 1-12 0V8Z"/></svg>
+        <span id="txtHeroProtoMcp">MCP Köprüsü</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- ========================================================================
+       MAIN APPLICATION LAYOUT
+       ======================================================================== -->
+  <div class="app-container">
+
+    <!-- SIDEBAR -->
+    <aside class="app-sidebar">
+      <div class="sidebar-header">
+        <a href="#" class="app-brand">
+          <span class="wordmark">vynk</span>
+        </a>
+      </div>
+
+      <nav class="sidebar-nav">
+        <!-- Categories -->
+        <div>
+          <div class="nav-section-title" id="navSecVault">KASA KATEGORİLERİ</div>
+          <ul class="nav-list">
+            <li class="nav-item active" data-category="all">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                <span id="navAll">Tüm Öğeler</span>
+              </div>
+              <span class="nav-counter" id="countAll">0</span>
+            </li>
+            <li class="nav-item" data-category="login">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                <span id="navLogins">Giriş Bilgileri</span>
+              </div>
+              <span class="nav-counter" id="countLogins">0</span>
+            </li>
+            <li class="nav-item" data-category="totp">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+                <span id="navTotp">2FA Kodları</span>
+              </div>
+              <span class="nav-counter" id="countTotp">0</span>
+            </li>
+            <li class="nav-item" data-category="ssh">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 9l3 3-3 3"/><line x1="12" y1="15" x2="17" y2="15"/></svg>
+                <span id="navSsh">SSH & age Anahtarları</span>
+              </div>
+              <span class="nav-counter" id="countSsh">0</span>
+            </li>
+            <li class="nav-item" data-category="env">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+                <span id="navEnv">Ortam (.env)</span>
+              </div>
+              <span class="nav-counter" id="countEnv">0</span>
+            </li>
+            <li class="nav-item" data-category="card">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
+                <span id="navCards">Kredi Kartları</span>
+              </div>
+              <span class="nav-counter" id="countCards">0</span>
+            </li>
+            <li class="nav-item" data-category="note">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                <span id="navNotes">Güvenli Notlar</span>
+              </div>
+              <span class="nav-counter" id="countNotes">0</span>
+            </li>
+            <li class="nav-item" data-category="api">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                <span id="navApis">API & Gizli Anahtarlar</span>
+              </div>
+              <span class="nav-counter" id="countApis">0</span>
+            </li>
+            <li class="nav-item" data-category="favorite">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                <span id="navFavorites">Favoriler</span>
+              </div>
+              <span class="nav-counter" id="countFavorites">0</span>
+            </li>
+            <li class="nav-item" data-category="trash">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                <span id="navTrash">Çöp Kutusu</span>
+              </div>
+              <span class="nav-counter" id="countTrash">0</span>
+            </li>
+          </ul>
+        </div>
+
+        <!-- Security Tools Section -->
+        <div>
+          <div class="nav-section-title" id="navSecTools">GÜVENLİK & ARAÇLAR</div>
+          <ul class="nav-list">
+            <li class="nav-item" data-view="audit">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+                <span id="navAudit">Güvenlik Denetimi</span>
+              </div>
+            </li>
+            <li class="nav-item" data-view="generator">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 8h.01"/><path d="M8 8h.01"/><path d="M8 16h.01"/><path d="M16 16h.01"/><path d="M12 12h.01"/></svg>
+                <span id="navGen">Parola Üretici</span>
+              </div>
+            </li>
+            <li class="nav-item" data-view="settings">
+              <div class="nav-item-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <span id="navSettings">Ayarlar & Yedek</span>
+              </div>
+            </li>
+          </ul>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="security-badge-footer">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span id="txtFooterSecurity">Yerel ve Şifreli</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN BODY -->
+    <main class="app-main">
+      <!-- HEADER -->
+      <header class="app-header">
+        <div class="header-search">
+          <svg class="search-icon-left" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" id="searchInput" placeholder="Kasa içinde ara... (Ctrl + F)" autocomplete="off">
+          <span class="search-kbd">Ctrl F</span>
+        </div>
+
+        <div class="header-actions">
+          <!-- Command Palette Button (Ctrl + K) -->
+          <button type="button" id="btnOpenPalette" class="btn btn-secondary btn-sm palette-trigger" title="Komut Paleti (Ctrl + K)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg>
+            <span class="palette-trigger-kbd">Ctrl K</span>
+          </button>
+          <!-- Theme Toggle Button -->
+          <button type="button" id="btnToggleTheme" class="btn btn-secondary btn-sm btn-icon" title="Tema Değiştir (Açık/Koyu)">
+            <svg id="themeIconDark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <svg id="themeIconLight" style="display:none;" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+          </button>
+
+          <!-- Language Toggle Button -->
+          <button type="button" id="btnToggleLang" class="btn btn-secondary btn-sm" title="Dili Değiştir / Change Language">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span id="txtLangBadge">TR</span>
+          </button>
+
+          <!-- Auto Lock Indicator -->
+          <select id="autoLockSelect" class="btn btn-secondary btn-sm" title="Otomatik Kilitleme">
+            <option value="1">⏱️ 1 dk</option>
+            <option value="5">⏱️ 5 dk</option>
+            <option value="10" selected>⏱️ 10 dk (Varsayılan)</option>
+            <option value="30">⏱️ 30 dk</option>
+            <option value="0">⏱️ Kapalı</option>
+          </select>
+
+          <!-- Add Item Button (Ctrl + N) -->
+          <button type="button" id="btnOpenAddModal" class="btn btn-primary btn-sm" title="Yeni Kayıt Ekle (Ctrl + N)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span id="txtBtnNewItem">Yeni Ekle</span>
+          </button>
+
+          <!-- Lock Button (Ctrl + L) -->
+          <button type="button" id="btnLockVault" class="btn btn-secondary btn-sm btn-icon" title="Kasayı Kilitle (Ctrl + L)">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- CONTENT PANES -->
+      <div class="app-content">
+
+        <!-- VIEW 1: VAULT ITEMS LIST -->
+        <section id="viewVault" class="view-section active">
+          <div class="section-header">
+            <div>
+              <h2 id="viewCategoryTitle" class="section-title">Tüm Öğeler</h2>
+              <p id="viewCategoryDesc" class="section-subtitle">Kasada kayıtlı tüm hesaplarınız ve gizli verileriniz</p>
+            </div>
+            <div id="filterTagsBar" class="filter-tags-bar">
+              <div id="tagPillsContainer" class="tag-pills-bar"></div>
+              <button type="button" id="btnEmptyTrash" class="btn btn-danger btn-sm" hidden>Çöpü Boşalt</button>
+            </div>
+          </div>
+
+          <div id="itemsGrid" class="items-grid">
+            <!-- Dynamic Cards or Empty State injected here -->
+          </div>
+        </section>
+
+        <!-- VIEW 2: SECURITY AUDIT DASHBOARD -->
+        <section id="viewAudit" class="view-section">
+          <div class="section-header">
+            <div>
+              <h2 id="txtAuditTitle" class="section-title">Güvenlik Denetimi & Sağlık Raporu</h2>
+              <p id="txtAuditDesc" class="section-subtitle">Zayıf, tekrarlanan ve risk altındaki parolalarınızı tespit edin</p>
+            </div>
+            <button type="button" id="btnReaudit" class="btn btn-secondary btn-sm">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              <span>Yeniden Tara</span>
+            </button>
+          </div>
+
+          <div class="audit-container">
+            <div class="audit-hero">
+              <div class="audit-score-box">
+                <div id="auditScoreCircle" class="score-circle">
+                  <span id="auditScoreVal" class="score-number">100</span>
+                  <span class="score-label">PUAN</span>
+                </div>
+                <div>
+                  <h3 id="auditHealthRating" style="font-size: 1.25rem; font-weight: 700; color: var(--accent-emerald);">Mükemmel Kasa Güvenliği</h3>
+                  <p id="auditHealthSummary" style="color: var(--text-muted); font-size: 0.88rem; margin-top: 4px;">Parolalarınız yüksek entropiye sahip ve sızıntı tespit edilmedi.</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Stats Grid -->
+            <div class="audit-stats-grid">
+              <div class="stat-card">
+                <div class="stat-icon" style="background: rgba(128, 128, 124, 0.12); color: var(--text-main);">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                </div>
+                <div>
+                  <div class="stat-val" id="statTotalItems">0</div>
+                  <div class="stat-desc" id="txtStatTotal">Toplam Öğe</div>
+                </div>
+              </div>
+
+              <div class="stat-card">
+                <div class="stat-icon" style="background: rgba(244, 63, 94, 0.15); color: var(--accent-rose);">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                </div>
+                <div>
+                  <div class="stat-val" id="statWeakCount" style="color: var(--accent-rose);">0</div>
+                  <div class="stat-desc" id="txtStatWeak">Zayıf Parola</div>
+                </div>
+              </div>
+
+              <div class="stat-card">
+                <div class="stat-icon" style="background: rgba(245, 158, 11, 0.15); color: var(--accent-amber);">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                </div>
+                <div>
+                  <div class="stat-val" id="statReusedCount" style="color: var(--accent-amber);">0</div>
+                  <div class="stat-desc" id="txtStatReused">Tekrarlanan Parola</div>
+                </div>
+              </div>
+
+              <div class="stat-card">
+                <div class="stat-icon" style="background: rgba(16, 185, 129, 0.15); color: var(--accent-emerald);">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+                </div>
+                <div>
+                  <div class="stat-val" id="statStrongCount" style="color: var(--accent-emerald);">0</div>
+                  <div class="stat-desc" id="txtStatStrong">Güçlü Parola</div>
+                </div>
+              </div>
+
+              <div class="stat-card">
+                <div class="stat-icon" style="background: rgba(168, 85, 247, 0.15); color: var(--accent-purple);">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+                </div>
+                <div>
+                  <div class="stat-val" id="statTotpCount" style="color: var(--accent-purple);">0</div>
+                  <div class="stat-desc" id="txtStatTotp">2FA Korumalı</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Issues List -->
+            <div>
+              <h3 id="txtAuditIssuesTitle" style="font-size: 1.05rem; font-weight: 700; margin-bottom: 12px;">Düzeltilmesi Önerilenler</h3>
+              <div id="auditIssuesList" class="audit-alert-list">
+                <!-- Issues injected here -->
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: PASSWORD GENERATOR -->
+        <section id="viewGenerator" class="view-section">
+          <div class="section-header">
+            <div>
+              <h2 id="txtGenTitle" class="section-title">Güvenli Parola Üretici</h2>
+              <p id="txtGenDesc" class="section-subtitle">Kriptografik olarak rastgele ve kırılması imkansız parolalar oluşturun</p>
+            </div>
+          </div>
+
+          <div class="generator-card">
+            <!-- Output box -->
+            <div class="gen-display-box">
+              <span id="genPasswordDisplay" class="gen-output-text">••••••••••••••••</span>
+              <div style="display: flex; gap: 8px;">
+                <button type="button" id="btnRegenerate" class="btn btn-secondary btn-icon" title="Yeniden Üret">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                </button>
+                <button type="button" id="btnCopyGenerated" class="btn btn-primary" title="Panoya Kopyala">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span id="txtBtnCopyGen">Kopyala</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Strength bar for generator -->
+            <div class="strength-meter-bar" style="margin-bottom: 24px; height: 6px;">
+              <div id="genStrengthFill" class="strength-fill" style="width: 100%; background: var(--accent-emerald);"></div>
+            </div>
+
+            <!-- Slider -->
+            <div class="gen-slider-group">
+              <div class="slider-header">
+                <span id="txtPassLength">Parola Uzunluğu</span>
+                <span id="genLengthVal" style="font-family: var(--font-mono); font-weight: 700; color: var(--accent-primary);">20 Karakter</span>
+              </div>
+              <input type="range" id="genLengthSlider" class="range-slider" min="8" max="64" value="20">
+            </div>
+
+            <!-- Options checkboxes -->
+            <div class="gen-options-grid">
+              <label class="checkbox-label">
+                <input type="checkbox" id="genOptUpper" checked>
+                <span id="txtOptUpper">Büyük Harfler (A-Z)</span>
+              </label>
+
+              <label class="checkbox-label">
+                <input type="checkbox" id="genOptLower" checked>
+                <span id="txtOptLower">Küçük Harfler (a-z)</span>
+              </label>
+
+              <label class="checkbox-label">
+                <input type="checkbox" id="genOptNumbers" checked>
+                <span id="txtOptNumbers">Rakamlar (0-9)</span>
+              </label>
+
+              <label class="checkbox-label">
+                <input type="checkbox" id="genOptSymbols" checked>
+                <span id="txtOptSymbols">Özel Karakterler (!@#$%^&*)</span>
+              </label>
+
+              <label class="checkbox-label">
+                <input type="checkbox" id="genOptNoAmbiguous">
+                <span id="txtOptAmbiguous">Benzer Karakterleri Çıkar (1, l, I, 0, O)</span>
+              </label>
+
+              <label class="checkbox-label">
+                <input type="checkbox" id="genOptPassphrase">
+                <span id="txtOptPassphrase">Kelime Modu (6 Kelime, Akılda Kalıcı)</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: SETTINGS & BACKUP -->
+        <section id="viewSettings" class="view-section">
+          <div class="section-header">
+            <div>
+              <h2 id="txtSettingsTitle" class="section-title">Ayarlar & Yedekleme</h2>
+              <p id="txtSettingsDesc" class="section-subtitle">Güvenlik tercihleri, şifreli yedek alma ve kasanızı yönetme</p>
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px;">
+            <!-- Card 1: Master Password Change -->
+            <div class="item-card" style="cursor: default;">
+              <h3 id="txtCardMasterTitle" style="font-size: 1.1rem; font-weight: 700;">🔐 Ana Parolayı Değiştir</h3>
+              <p id="txtCardMasterDesc" style="color: var(--text-muted); font-size: 0.85rem;">Kasanız yeni ana parolayla korunur; kayıtlarınız olduğu gibi kalır.</p>
+              <form id="changePasswordForm" style="display: flex; flex-direction: column; gap: 12px; margin-top: 8px;">
+                <div class="form-group">
+                  <label for="currentMasterPass" id="lblCurrMaster">Mevcut Ana Parola</label>
+                  <input type="password" id="currentMasterPass" class="input-wrapper" required style="padding: 10px;" autocomplete="current-password">
+                </div>
+                <div class="form-group">
+                  <label for="newMasterPass" id="lblNewMaster">Yeni Ana Parola</label>
+                  <input type="password" id="newMasterPass" class="input-wrapper" required style="padding: 10px;" autocomplete="new-password">
+                </div>
+                <button type="submit" id="btnChangeMaster" class="btn btn-secondary" style="margin-top: 6px;">
+                  <span id="txtBtnChangeMaster">Parolayı Güncelle</span>
+                </button>
+              </form>
+            </div>
+
+            <!-- Card 2: Export / Backup -->
+            <div class="item-card" style="cursor: default;">
+              <h3 id="txtCardBackupTitle" style="font-size: 1.1rem; font-weight: 700;">💾 Veri Yedekleme (Dışa Aktar)</h3>
+              <p id="txtCardBackupDesc" style="color: var(--text-muted); font-size: 0.85rem;">Kasa yedeğinizi güvenli bir dosyaya kaydedin.</p>
+              
+              <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 14px;">
+                <button type="button" id="btnExportEncrypted" class="btn btn-primary">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span id="txtBtnExportEnc">Şifreli Yedek İndir</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Card 3: Import -->
+            <div class="item-card" style="cursor: default;">
+              <h3 id="txtCardImportTitle" style="font-size: 1.1rem; font-weight: 700;">📥 İçe Aktar (Geri Yükle)</h3>
+              <p id="txtCardImportDesc" style="color: var(--text-muted); font-size: 0.85rem;">Şifreli yedeğinizi geri yükleyin veya başka bir parola yöneticisinden CSV aktarın.</p>
+              
+              <div style="margin-top: 14px;">
+                <input type="file" id="importFileInput" accept=".vynk,.backup,.json,.csv" style="display: none;">
+                <button type="button" id="btnTriggerImport" class="btn btn-secondary" style="width: 100%;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  <span id="txtBtnImport">Dosya Seç (.vynk / CSV)</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Card 4: Zero-Leak MCP & CLI Bridge -->
+            <div class="item-card" style="cursor: default;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                <h3 id="txtMcpBridgeTitle" style="font-size: 1.1rem; font-weight: 700;">🔌 MCP & CLI Köprüsü</h3>
+                <span id="mcpBridgeBadge" class="badge badge-rose">KAPALI</span>
+              </div>
+              <p id="txtMcpBridgeDesc" style="color: var(--text-muted); font-size: 0.85rem;">Açıkken yerel <code>vynk</code> CLI ve MCP sunucusu yalnızca köprüye açtığınız <code>.env</code> kayıtlarının değerlerini isteyebilir; her istekte kısa ömürlü, tek kullanımlık onay sorulur. Kasa kilitlendiğinde RAM'den silinir.</p>
+              <div style="margin-top: auto; padding-top: 6px;">
+                <button type="button" id="btnToggleMcpBridge" class="btn btn-secondary" style="width: 100%;">
+                  <span id="txtBtnMcpBridge">Köprüyü Etkinleştir (Kilitlenene Kadar)</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Card 4: Time Machine -->
+            <div class="item-card time-machine-card" style="cursor: default;">
+              <div class="tm-header">
+                <h3 id="txtTimeMachineTitle" style="font-size: 1.1rem; font-weight: 700;">🕰️ Zaman Makinesi</h3>
+                <div style="display: flex; gap: 6px;">
+                  <button type="button" id="btnRefreshHistory" class="btn btn-secondary btn-sm">Yenile</button>
+                  <button type="button" id="btnClearHistory" class="btn btn-secondary btn-sm">Geçmişi Temizle</button>
+                </div>
+              </div>
+              <p id="txtTimeMachineDesc" style="color: var(--text-muted); font-size: 0.85rem;">Kasanın önceki sürümleri bu bilgisayarda şifreli olarak saklanır. Bir sürümü inceleyin, nelerin değişeceğini görün ve tek tıkla geri dönün.</p>
+              <div id="timeMachineList" class="tm-list"></div>
+            </div>
+
+            <!-- Card 5: Danger Zone -->
+            <div class="item-card" style="cursor: default; border-color: rgba(244, 63, 94, 0.3);">
+              <h3 id="txtDangerTitle" style="font-size: 1.1rem; font-weight: 700; color: var(--accent-rose);">⚠️ Tehlikeli Bölge</h3>
+              <p id="txtDangerDesc" style="color: var(--text-muted); font-size: 0.85rem;">Kasadaki tüm verileri kalıcı olarak siler ve fabrika ayarlarına döndürür.</p>
+              
+              <button type="button" id="btnWipeVault" class="btn btn-danger" style="margin-top: 14px;">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                <span id="txtBtnWipe">Kasayı Tamamen Sıfırla</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- ========================================================================
+       MODAL: ADD / EDIT ITEM
+       ======================================================================== -->
+  <div id="itemModal" class="modal-overlay">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="itemModalTitle">Yeni Öğe Ekle</h3>
+        <button type="button" class="btn-icon close-modal-btn">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <form id="itemForm">
+        <input type="hidden" id="itemId">
+        <div class="modal-body">
+          <!-- Type selector -->
+          <div class="form-group">
+            <label for="itemTypeSelect" id="lblItemType">Öğe Türü</label>
+            <div class="input-wrapper">
+              <select id="itemTypeSelect">
+                <option value="login">🔑 Giriş Bilgisi (Hesap & TOTP)</option>
+                <option value="ssh">🛡️ SSH & age Anahtarı (Sunucu / Dağıtım)</option>
+                <option value="env">📦 Uygulama Ortamı (.env / Servis)</option>
+                <option value="api">⚡ API / Gizli Anahtar</option>
+                <option value="note">📝 Güvenli Not</option>
+                <option value="card">💳 Kredi / Banka Kartı</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Common: Title -->
+          <div class="form-group">
+            <label for="itemTitle" id="lblItemTitle">Başlık *</label>
+            <div class="input-wrapper">
+              <input type="text" id="itemTitle" placeholder="Örn: Google Hesabım, Netflix, GitHub..." required autocomplete="off">
+            </div>
+          </div>
+
+          <!-- TYPE: LOGIN FIELDS -->
+          <div id="fieldsLogin" class="type-fields">
+            <div class="form-group">
+              <label for="itemUrl" id="lblItemUrl">Web Sitesi URL</label>
+              <div class="input-wrapper">
+                <input type="url" id="itemUrl" placeholder="https://example.com" autocomplete="off">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="itemUsername" id="lblItemUser">Kullanıcı Adı / E-Posta</label>
+              <div class="input-wrapper">
+                <input type="text" id="itemUsername" placeholder="kullanici@posta.com" autocomplete="off">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <label for="itemPassword" id="lblItemPass">Parola</label>
+                <button type="button" id="btnModalQuickGen" class="btn btn-sm" style="background: transparent; color: var(--accent-secondary); padding: 0;">
+                  ⚡ Güçlü Üret
+                </button>
+              </div>
+              <div class="input-wrapper">
+                <input type="password" id="itemPassword" placeholder="Parola girin veya üretin..." autocomplete="new-password">
+                <button type="button" class="input-icon-right toggle-password-visibility" data-target="itemPassword">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+              <div class="strength-meter-bar">
+                <div id="itemStrengthFill" class="strength-fill"></div>
+              </div>
+              <details id="passwordHistoryBox" class="password-history" hidden>
+                <summary id="passwordHistorySummary">Parola Geçmişi</summary>
+                <div id="passwordHistoryList" class="password-history-list"></div>
+              </details>
+            </div>
+
+            <div class="form-group">
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <label for="itemTotp" id="lblItemTotp">2FA / Authenticator Anahtarı (TOTP)</label>
+                <input type="file" id="totpQrFileInput" accept="image/*" hidden>
+                <button type="button" id="btnScanTotpQr" class="btn btn-sm totp-qr-btn" hidden>
+                  📷 QR Görseli Oku
+                </button>
+              </div>
+              <div class="input-wrapper">
+                <input type="password" id="itemTotp" placeholder="Base32 gizli anahtar veya otpauth://totp/..." autocomplete="off" spellcheck="false">
+                <button type="button" class="input-icon-right toggle-password-visibility" data-target="itemTotp" title="Göster/Gizle">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+              <div id="modalTotpPreview" class="totp-modal-preview" hidden></div>
+            </div>
+
+            <div class="form-group">
+              <details id="recoveryCodesBox" class="password-history">
+                <summary id="lblRecoveryCodes">Tek Kullanımlık Kurtarma Kodları (2FA)</summary>
+                <div class="recovery-box-body">
+                  <div id="recoveryCodesList" class="recovery-codes-list" hidden></div>
+                  <textarea id="itemRecoveryInput" rows="3" placeholder="Tek kullanımlık 2FA kurtarma kodlarını alt alta yapıştırın (örn: ABCDE-FGHIJ)..." autocomplete="off" spellcheck="false"></textarea>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <!-- TYPE: CARD FIELDS -->
+          <div id="fieldsCard" class="type-fields" style="display: none;">
+            <div class="form-group">
+              <label for="cardHolder" id="lblCardHolder">Kart Sahibi</label>
+              <div class="input-wrapper">
+                <input type="text" id="cardHolder" placeholder="AD SOYAD" autocomplete="off">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="cardNumber" id="lblCardNum">Kart Numarası</label>
+              <div class="input-wrapper">
+                <input type="text" id="cardNumber" placeholder="0000 0000 0000 0000" maxlength="19" autocomplete="off">
+              </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+              <div class="form-group">
+                <label for="cardExpiry" id="lblCardExp">Son Kullanma (AA/YY)</label>
+                <div class="input-wrapper">
+                  <input type="text" id="cardExpiry" placeholder="MM/YY" maxlength="5" autocomplete="off">
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="cardCvv" id="lblCardCvv">CVV / Güvenlik Kodu</label>
+                <div class="input-wrapper">
+                  <input type="password" id="cardCvv" placeholder="•••" maxlength="4" autocomplete="new-password">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TYPE: SSH & AGE INFRASTRUCTURE KEYS -->
+          <div id="fieldsSsh" class="type-fields" style="display: none;">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+              <div class="form-group">
+                <label for="sshRole" id="lblSshRole">Anahtar Rolü</label>
+                <div class="input-wrapper">
+                  <select id="sshRole">
+                    <option value="root">Standart SSH / Sunucu Anahtarı</option>
+                    <option value="admin">Zorlanmış Komut — Yönetici (authorized_keys)</option>
+                    <option value="deploy">Zorlanmış Komut — Dağıtım Kapsamı (-deploy=...)</option>
+                    <option value="age-vault">age Kasa Anahtarı (vault.key)</option>
+                    <option value="age-offsite">age Yedekleme Anahtarı (Offsite)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="sshHost" id="lblSshHost">Sunucu / Hedef</label>
+                <div class="input-wrapper">
+                  <input type="text" id="sshHost" placeholder="user@203.0.113.10 veya prod-eu" autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </div>
+
+            <div id="sshDeployAppsGroup" class="form-group" style="display: none;">
+              <label for="sshDeployApps" id="lblSshDeployApps">Dağıtım Kapsamı (-deploy uygulamaları)</label>
+              <div class="input-wrapper">
+                <input type="text" id="sshDeployApps" placeholder="site, api" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+
+            <div id="sshKeyGroup">
+              <div class="form-group">
+                <label for="sshPublicKey" id="lblSshPub">OpenSSH Açık Anahtar / Host Key</label>
+                <div class="input-wrapper">
+                  <input type="text" id="sshPublicKey" placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... you@laptop" autocomplete="off" spellcheck="false">
+                </div>
+                <div id="sshLiveMeta" class="infra-live-meta" hidden></div>
+              </div>
+
+              <div class="form-group">
+                <label for="sshPrivateKey" id="lblSshPriv">SSH Özel Anahtarı (İsteğe Bağlı)</label>
+                <div class="input-wrapper">
+                  <textarea id="sshPrivateKey" rows="3" class="mono-textarea" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" autocomplete="off" spellcheck="false"></textarea>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="sshPassphrase" id="lblSshPass">Anahtar Parolası (Passphrase)</label>
+                <div class="input-wrapper">
+                  <input type="password" id="sshPassphrase" placeholder="Boşsa şifresiz anahtar..." autocomplete="new-password">
+                  <button type="button" class="input-icon-right toggle-password-visibility" data-target="sshPassphrase">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div id="ageKeyGroup">
+              <div class="form-group">
+                <label for="agePublicKey" id="lblAgePub">age Açık Anahtarı (vault.pub / alıcı)</label>
+                <div class="input-wrapper">
+                  <input type="text" id="agePublicKey" placeholder="age1..." autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="ageSecretKey" id="lblAgeSec">age Gizli Anahtarı (vault.key / AGE-SECRET-KEY)</label>
+                <div class="input-wrapper">
+                  <input type="password" id="ageSecretKey" placeholder="AGE-SECRET-KEY-1... (veya tüm vault.key dosyasını yapıştırın)" autocomplete="new-password" spellcheck="false">
+                  <button type="button" class="input-icon-right toggle-password-visibility" data-target="ageSecretKey">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+                <div id="ageLiveMeta" class="infra-live-meta" hidden></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TYPE: APPLICATION ENVIRONMENT (.env / Service) -->
+          <div id="fieldsEnv" class="type-fields" style="display: none;">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+              <div class="form-group">
+                <label for="kadranApp" id="lblKadranApp">Proje / Servis Adı</label>
+                <div class="input-wrapper">
+                  <input type="text" id="kadranApp" placeholder="web, api, worker" autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="kadranServer" id="lblKadranServer">Ortam / Sunucu Hedefi</label>
+                <div class="input-wrapper">
+                  <input type="text" id="kadranServer" placeholder="production, staging veya user@host" autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <div class="env-toolbar">
+                <label id="lblEnvVars">Ortam Değişkenleri (KEY = VALUE)</label>
+                <div style="display: flex; gap: 8px;">
+                  <button type="button" id="btnToggleEnvPaste" class="btn btn-secondary btn-sm">📋 .env Yapıştır</button>
+                  <button type="button" id="btnAddEnvRow" class="btn btn-secondary btn-sm">+ Değişken</button>
+                </div>
+              </div>
+
+              <div id="envPasteBox" class="env-paste-box" hidden>
+                <textarea id="envPasteTextarea" rows="4" class="mono-textarea" placeholder="# .env veya /etc/kadran/notify.conf içeriğini yapıştırın&#10;PING_TOKEN=...&#10;TELEGRAM_TOKEN=..." autocomplete="off" spellcheck="false"></textarea>
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                  <button type="button" id="btnApplyEnvPaste" class="btn btn-primary btn-sm">Ayrıştır ve Ekle</button>
+                </div>
+              </div>
+
+              <div id="envRowsContainer" class="env-rows-container"></div>
+            </div>
+
+            <label class="checkbox-label" style="margin-top: 10px; align-items: flex-start;">
+              <input type="checkbox" id="envBridgeExposed">
+              <span id="lblEnvBridgeExposed">Köprüye aç (MCP/CLI yalnızca bu .env kaydının değerlerini isteyebilir; her istekte tek kullanımlık onay sorulur)</span>
+            </label>
+          </div>
+
+          <!-- TYPE: API / SECRET FIELDS -->
+          <div id="fieldsApi" class="type-fields" style="display: none;">
+            <div class="form-group">
+              <label for="apiKeyVal" id="lblApiKey">API Anahtarı / Client ID</label>
+              <div class="input-wrapper">
+                <input type="text" id="apiKeyVal" placeholder="pk_live_..." autocomplete="off">
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="apiSecretVal" id="lblApiSecret">API Gizli Anahtarı / Token</label>
+              <div class="input-wrapper">
+                <input type="password" id="apiSecretVal" placeholder="sk_live_..." autocomplete="new-password">
+                <button type="button" class="input-icon-right toggle-password-visibility" data-target="apiSecretVal">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Common: Tags -->
+          <div class="form-group">
+            <label for="itemTags" id="lblItemTags">Etiketler</label>
+            <div class="input-wrapper">
+              <input type="text" id="itemTags" placeholder="Örn: iş, finans, sosyal, sunucu (virgülle ayırın)" autocomplete="off">
+            </div>
+          </div>
+
+          <!-- Common: Notes -->
+          <div class="form-group">
+            <label for="itemNotes" id="lblItemNotes">Güvenli Notlar</label>
+            <div class="input-wrapper">
+              <textarea id="itemNotes" rows="3" placeholder="Ekstra bilgiler, kurtarma kodları..." autocomplete="off"></textarea>
+            </div>
+          </div>
+
+          <!-- Favorite Checkbox -->
+          <label class="checkbox-label" style="margin-top: 4px;">
+            <input type="checkbox" id="itemIsFavorite">
+            <span id="txtIsFavorite">⭐ Favorilere Ekle</span>
+          </label>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary close-modal-btn" id="txtBtnCancel">İptal</button>
+          <button type="submit" id="btnSaveItem" class="btn btn-primary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+            <span id="txtBtnSave">Kaydet</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       MODAL: BRIDGE VALUE ACCESS APPROVAL (single-use, short-lived)
+       ======================================================================== -->
+  <div id="bridgeApprovalModal" class="modal-overlay approval-modal">
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="txtBridgeApprovalTitle">
+      <div class="modal-header">
+        <h3 id="txtBridgeApprovalTitle">Köprü Değer İsteği Onayı</h3>
+      </div>
+      <div class="modal-body">
+        <p id="txtBridgeApprovalDesc" style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 12px;">
+          Yerel bir araç (MCP/CLI) aşağıdaki .env kaydının değerlerini istiyor. Değerler yalnızca bu tek istek için verilir ve yapay zekâ çıktısına yazılmaz.
+        </p>
+        <div id="bridgeApprovalRecord" class="bridge-approval-record"></div>
+        <div id="bridgeApprovalKeys" class="bridge-approval-keys"></div>
+        <p id="txtBridgeApprovalNote" style="color: var(--text-muted); font-size: 0.78rem; margin-top: 12px;">
+          Bu onay tek kullanımlıktır ve kısa süre içinde kendiliğinden sona erer. Tanımadığınız bir istekse reddedin.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btnBridgeApprovalDeny" class="btn btn-secondary">Reddet</button>
+        <button type="button" id="btnBridgeApprovalApprove" class="btn btn-primary">Onayla (Tek Kullanımlık)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       COMMAND PALETTE (Ctrl + K)
+       ======================================================================== -->
+  <div id="commandPalette" class="palette-overlay" hidden>
+    <div class="palette-dialog" role="dialog" aria-modal="true" aria-labelledby="paletteInput">
+      <div class="palette-search">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" id="paletteInput" placeholder="Kayıt ara veya komut yaz..." autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="paletteResults" aria-autocomplete="list">
+        <kbd class="palette-kbd">Esc</kbd>
+      </div>
+      <div id="paletteResults" class="palette-results" role="listbox"></div>
+      <div id="paletteFooter" class="palette-footer"></div>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION CONTAINER -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- SCRIPTS -->
+  <script src="dot-matrix.js"></script>
+  <script src="wordlist.js"></script>
+  <script src="vault-utils.js"></script>
+  <script src="totp.js"></script>
+  <script src="infra-utils.js"></script>
+  <script src="crypto.js"></script>
+  <script src="static-i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
