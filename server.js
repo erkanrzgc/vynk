@@ -369,16 +369,18 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
       expiresAt: expiresAtIso
     });
     // Tighten permissions/ACL before writing the token so it is never readable under inherited ACLs.
-    const tokenFd = fs.openSync(bridgeFile, 'w', 0o600);
+    // Fail closed: if the token cannot be locked down, delete it and keep the bridge disabled.
+    let tokenFd = fs.openSync(bridgeFile, 'w', 0o600);
     try {
-      try {
-        restrictFilePermissions(bridgeFile);
-      } catch (err) {
-        console.error('Köprü anahtar dosyası izinleri sıkılaştırılamadı:', err.message);
-      }
+      restrictFilePermissions(bridgeFile);
       fs.writeSync(tokenFd, tokenPayload, null, 'utf8');
+    } catch (err) {
+      try { fs.closeSync(tokenFd); } catch { /* already closed */ }
+      tokenFd = null;
+      lock();
+      throw new HttpError(500, `Köprü anahtar dosyası güvenli izinlerle oluşturulamadı: ${err.message}`);
     } finally {
-      fs.closeSync(tokenFd);
+      if (tokenFd !== null) fs.closeSync(tokenFd);
     }
 
     return {

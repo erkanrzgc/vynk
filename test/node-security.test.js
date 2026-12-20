@@ -3,13 +3,30 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const childProcess = require('node:child_process');
+const { execFileSync } = childProcess;
 
 const {
   restrictFilePermissions,
   assertDotEnvOverwriteAllowed,
   writeDotEnvFile
 } = require('../node-security.js');
+
+function loadNodeSecurityWithExecMock(impl) {
+  const modulePath = require.resolve('../node-security.js');
+  const originalExec = childProcess.execFileSync;
+  delete require.cache[modulePath];
+  childProcess.execFileSync = impl;
+  try {
+    return require('../node-security.js');
+  } finally {
+    childProcess.execFileSync = originalExec;
+  }
+}
+
+function unloadNodeSecurityCache() {
+  delete require.cache[require.resolve('../node-security.js')];
+}
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'vynk-node-security-'));
@@ -53,6 +70,77 @@ test('writeDotEnvFile creates a new file with restrictive permissions/ACL', () =
     } else {
       assert.equal(fs.statSync(outPath).mode & 0o777, 0o600);
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows ACL helpers call System32 executables by full path instead of PATH lookup', () => {
+  if (process.platform !== 'win32') return;
+  const calls = [];
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  let security;
+  try {
+    security = loadNodeSecurityWithExecMock((file, args) => {
+      calls.push({ file, args });
+      if (/whoami\.exe$/i.test(String(file))) {
+        return '"DESKTOP\\user","S-1-5-21-111-222-333-1001"\r\n';
+      }
+      return '';
+    });
+    const dir = makeTempDir();
+    try {
+      const outPath = path.join(dir, 'acl.txt');
+      fs.writeFileSync(outPath, 'x', 'utf8');
+      security.restrictFilePermissions(outPath);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  } finally {
+    unloadNodeSecurityCache();
+  }
+
+  const whoamiCall = calls.find(c => /whoami\.exe$/i.test(String(c.file)));
+  const icaclsCall = calls.find(c => /icacls\.exe$/i.test(String(c.file)));
+  assert.ok(whoamiCall, 'whoami.exe was never called');
+  assert.ok(icaclsCall, 'icacls.exe was never called');
+  assert.equal(
+    whoamiCall.file.toLowerCase(),
+    path.join(systemRoot, 'System32', 'whoami.exe').toLowerCase()
+  );
+  assert.equal(
+    icaclsCall.file.toLowerCase(),
+    path.join(systemRoot, 'System32', 'icacls.exe').toLowerCase()
+  );
+});
+
+test('writeDotEnvFile deletes the newly created empty file when permissions cannot be restricted', () => {
+  const dir = makeTempDir();
+  try {
+    const outPath = path.join(dir, '.env');
+    if (process.platform === 'win32') {
+      let security;
+      try {
+        security = loadNodeSecurityWithExecMock(file => {
+          if (/whoami\.exe$/i.test(String(file))) {
+            return '"DESKTOP\\user","S-1-5-21-111-222-333-1001"\r\n';
+          }
+          throw new Error('icacls failed for test');
+        });
+        assert.throws(() => security.writeDotEnvFile(outPath, 'SECRET=value\n'), /icacls failed/i);
+      } finally {
+        unloadNodeSecurityCache();
+      }
+    } else {
+      const originalChmod = fs.chmodSync;
+      fs.chmodSync = () => { throw new Error('chmod failed for test'); };
+      try {
+        assert.throws(() => writeDotEnvFile(outPath, 'SECRET=value\n'), /chmod failed/i);
+      } finally {
+        fs.chmodSync = originalChmod;
+      }
+    }
+    assert.equal(fs.existsSync(outPath), false, 'partial empty .env file must be removed on ACL failure');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

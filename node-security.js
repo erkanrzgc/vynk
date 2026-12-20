@@ -10,11 +10,20 @@
 
 const fs = require('node:fs');
 const os = require('node:os');
+const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
+// Always invoke the OS binaries by absolute System32 path: Git Bash (or a hijacked PATH)
+// can otherwise resolve `whoami`/`icacls` to incompatible POSIX/Git tools.
+function windowsSystem32Exe(name) {
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  return path.join(systemRoot, 'System32', name);
+}
+
 function currentWindowsPrincipal() {
+  const whoami = windowsSystem32Exe('whoami.exe');
   try {
-    const out = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], {
+    const out = execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], {
       encoding: 'utf8',
       windowsHide: true
     }).trim();
@@ -24,7 +33,7 @@ function currentWindowsPrincipal() {
     // fall through to username-based principal
   }
   try {
-    const out = execFileSync('whoami.exe', [], { encoding: 'utf8', windowsHide: true }).trim();
+    const out = execFileSync(whoami, [], { encoding: 'utf8', windowsHide: true }).trim();
     if (out) return out;
   } catch {
     // fall through
@@ -36,7 +45,7 @@ function currentWindowsPrincipal() {
 function restrictFilePermissions(filePath) {
   if (process.platform === 'win32') {
     const principal = currentWindowsPrincipal();
-    execFileSync('icacls.exe', [
+    execFileSync(windowsSystem32Exe('icacls.exe'), [
       filePath,
       '/inheritance:r',
       '/grant:r',
@@ -58,20 +67,29 @@ function assertDotEnvOverwriteAllowed(outPath, overwrite = false) {
 function writeDotEnvFile(outPath, content, { overwrite = false } = {}) {
   const allowOverwrite = overwrite === true;
   assertDotEnvOverwriteAllowed(outPath, allowOverwrite);
+  const existedBefore = fs.existsSync(outPath);
 
-  if (allowOverwrite && fs.existsSync(outPath)) {
+  if (allowOverwrite && existedBefore) {
     if (fs.lstatSync(outPath).isSymbolicLink()) {
       throw new Error(`Refusing to overwrite symbolic link: ${outPath}`);
     }
     restrictFilePermissions(outPath);
   }
 
-  const fd = fs.openSync(outPath, allowOverwrite ? 'w' : 'wx', 0o600);
+  let fd = fs.openSync(outPath, allowOverwrite ? 'w' : 'wx', 0o600);
   try {
     restrictFilePermissions(outPath);
     fs.writeSync(fd, content, null, 'utf8');
+  } catch (err) {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+    fd = null;
+    // Do not leave behind a newly created empty .env if we could not lock it down.
+    if (!existedBefore) {
+      try { fs.unlinkSync(outPath); } catch { /* already removed */ }
+    }
+    throw err;
   } finally {
-    fs.closeSync(fd);
+    if (fd !== null) fs.closeSync(fd);
   }
 }
 
