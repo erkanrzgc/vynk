@@ -76,8 +76,17 @@ function findListeningPidOnPort(port = DEFAULT_PORT) {
   return null;
 }
 
+function ownsPortableServer(port) {
+  const pid = readServerPid();
+  return pid !== null && pid === findListeningPidOnPort(port);
+}
+
 function openDesktopWindow(url) {
   if (process.platform === 'win32') {
+    const args = [`--app=${url}`];
+    if (process.env.VYNK_PORTABLE === '1') {
+      args.push('--user-data-dir=' + path.join(__dirname, 'data', 'browser'), '--no-first-run');
+    }
     const candidates = [
       path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
@@ -86,11 +95,12 @@ function openDesktopWindow(url) {
     ];
     for (const exe of candidates) {
       if (fs.existsSync(exe)) {
-        const child = spawn(exe, [`--app=${url}`], { detached: true, windowsHide: true, stdio: 'ignore' });
+        const child = spawn(exe, args, { detached: true, windowsHide: true, stdio: 'ignore' });
         child.unref();
         return;
       }
     }
+    if (process.env.VYNK_PORTABLE === '1') throw new Error('Microsoft Edge veya Google Chrome bulunamadi.');
     const fallback = spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, windowsHide: true, stdio: 'ignore' });
     fallback.unref();
     return;
@@ -103,6 +113,10 @@ function openDesktopWindow(url) {
 async function startBackgroundDaemon({ port = DEFAULT_PORT, openUi = true } = {}) {
   const url = `http://localhost:${port}`;
   let running = await probeVynkServer(port);
+
+  if (running && process.env.VYNK_PORTABLE === '1' && !ownsPortableServer(port)) {
+    throw new Error('Bu portta baska bir Vynk kopyasi acik. Once onu kapatin.');
+  }
 
   if (!running) {
     const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
@@ -137,6 +151,11 @@ async function stopBackgroundDaemon({ port = DEFAULT_PORT } = {}) {
   let pid = readServerPid();
   const wasServingVynk = await probeVynkServer(port);
 
+  if (process.env.VYNK_PORTABLE === '1') {
+    if (!wasServingVynk) return false;
+    if (!ownsPortableServer(port)) throw new Error('Bu port baska bir Vynk kopyasina ait.');
+  }
+
   if (!pid && wasServingVynk) {
     pid = findListeningPidOnPort(port);
   }
@@ -161,7 +180,7 @@ async function stopBackgroundDaemon({ port = DEFAULT_PORT } = {}) {
 
 function printUsage(stream = process.stderr) {
   stream.write([
-    'vynk CLI — Zero-Knowledge Local Secrets & Background Daemon',
+    'vynk CLI — Local Secrets & Background Daemon',
     '',
     'Commands:',
     '  vynk up [--no-open]                     Start Vynk silently in the background (no terminal window)',
@@ -206,7 +225,7 @@ async function runCli(argv = process.argv.slice(2), { bridgeFile = DEFAULT_BRIDG
   if (subcmd === 'status') {
     const creds = readBridgeCredentials(bridgeFile);
     if (!creds) {
-      process.stdout.write('Status: LOCKED (Open Vynk -> Settings -> Enable MCP & CLI Bridge)\n');
+      process.stdout.write('Status: LOCKED (Open Vynk -> Settings -> Developer -> Enable MCP & CLI Bridge)\n');
       return 1;
     }
     const status = await callBridge(bridgeFile, { apiPath: '/api/bridge/client/ping' });

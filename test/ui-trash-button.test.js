@@ -4,15 +4,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const rootDir = path.join(__dirname, '..');
-const appSource = fs.readFileSync(path.join(rootDir, 'app.js'), 'utf8');
 const cssSource = fs.readFileSync(path.join(rootDir, 'style.css'), 'utf8');
 
-test('Empty Trash button is hidden by CSS everywhere except when explicitly unhidden on Trash', () => {
-  assert.match(
-    appSource,
-    /if \(this\.btnEmptyTrash\) \{\s*this\.btnEmptyTrash\.hidden = !\(isTrash && this\.trashedItems\(\)\.length > 0\);\s*\}/,
-    'app.js must only unhide Empty Trash on the Trash page when trash is non-empty'
-  );
+test('Empty Trash button is hidden by CSS everywhere except when explicitly unhidden on Trash', async () => {
+  const { VaultList } = await import('../ui/list.js');
+  const app = { btnEmptyTrash: {}, trashedItems: () => [{}] };
+  const list = new VaultList(app);
+  for (const [category, count, hidden] of [['all', 1, true], ['trash', 1, false], ['trash', 0, true]]) {
+    app.currentCategory = category;
+    app.trashedItems = () => Array(count);
+    list.renderTagFilterBar();
+    assert.equal(app.btnEmptyTrash.hidden, hidden);
+  }
   assert.match(
     cssSource,
     /\.btn\[hidden\]\s*\{[^}]*display:\s*none\s*!important/s,

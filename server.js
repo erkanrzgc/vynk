@@ -24,7 +24,6 @@ const { restrictFilePermissions } = require('./node-security.js');
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
 const BIND_HOST = '127.0.0.1';
 const ROOT_DIR = __dirname;
-const FONTS_DIR = path.join(ROOT_DIR, 'fonts');
 const DEFAULT_DB_FILE = path.join(ROOT_DIR, 'data', 'vault.db');
 const DEFAULT_PID_FILE = path.join(ROOT_DIR, 'data', 'server.pid');
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
@@ -43,21 +42,9 @@ const DEFAULT_SNAPSHOT_INTERVAL_MS = 60 * 1000;
 const HISTORY_ENTRY_RE = /^\/api\/vault\/history\/(\d{1,12})$/;
 const BRIDGE_APPROVAL_ACTION_RE = /^\/api\/bridge\/approvals\/([a-f0-9]{16,64})\/(approve|deny)$/;
 
-const STATIC_FILES = new Map([
-  ['/', 'index.html'],
-  ['/index.html', 'index.html'],
-  ['/app.js', 'app.js'],
-  ['/crypto.js', 'crypto.js'],
-  ['/totp.js', 'totp.js'],
-  ['/infra-utils.js', 'infra-utils.js'],
-  ['/dot-matrix.js', 'dot-matrix.js'],
-  ['/static-i18n.js', 'static-i18n.js'],
-  ['/vault-utils.js', 'vault-utils.js'],
-  ['/wordlist.js', 'wordlist.js'],
-  ['/style.css', 'style.css'],
-  ['/assets/hands-sheet.webp', path.join('assets', 'hands-sheet.webp')]
-]);
-const FONT_PATH_RE = /^\/fonts\/([a-z0-9-]+\.woff2)$/;
+// The portable build and HTTP server share this explicit public file list.
+const STATIC_FILES = new Map(require('./web-files.json').map(file => ['/' + file, file]));
+STATIC_FILES.set('/', 'index.html');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -725,8 +712,7 @@ function resolveStaticFile(pathname) {
   if (STATIC_FILES.has(pathname)) {
     return path.join(ROOT_DIR, STATIC_FILES.get(pathname));
   }
-  const fontMatch = FONT_PATH_RE.exec(pathname);
-  return fontMatch ? path.join(FONTS_DIR, fontMatch[1]) : null;
+  return null;
 }
 
 function serveStatic(req, res, pathname, token) {

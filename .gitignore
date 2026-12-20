@@ -3,3 +3,4 @@ node_modules/
 *.backup
 *.vynk
 .playwright-mcp/
+dist/

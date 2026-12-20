@@ -71,9 +71,22 @@ test('serves allowlisted static assets', async () => {
   assert.equal(font.headers['content-type'], 'font/woff2');
 });
 
+test('every browser module is in the public manifest and served as JavaScript', async () => {
+  const files = require('../web-files.json');
+  const modules = fs.readdirSync(path.join(__dirname, '..', 'ui')).filter(f => f.endsWith('.js'));
+  assert.ok(modules.length > 0);
+  for (const file of modules) {
+    const urlPath = '/ui/' + file;
+    assert.ok(files.includes(urlPath.slice(1)), file);
+    const res = await request({ urlPath });
+    assert.equal(res.status, 200, file);
+    assert.match(res.headers['content-type'], /^application\/javascript/);
+  }
+});
+
 test('does not serve the database, server source or other files', async () => {
   for (const p of ['/data/vault.db', '/server.js', '/plan.md', '/package.json', '/start.bat',
-    '/test/server.test.js', '/fonts/../server.js', '/%2e%2e/server.js', '/fonts/evil.js']) {
+    '/test/server.test.js', '/e2e/browser.cjs', '/web-files.json', '/scripts/package-windows.ps1', '/fonts/../server.js', '/%2e%2e/server.js', '/fonts/evil.js']) {
     const res = await request({ urlPath: p });
     assert.equal(res.status, 404, p);
   }

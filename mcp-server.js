@@ -4,7 +4,7 @@
  * Transport: JSON-RPC 2.0 over stdio
  *
  * Security model and its real limits:
- * - NO MCP tool returns a password, private key, TOTP secret, or .env value to the AI context.
+ * - MCP results omit secret fields. Other tools may still read injected files or logs.
  * - AI agents can inspect redacted record metadata/variable names, check .env.example parity,
  *   or request writing an .env record to disk (symlink-checked, never .env.example/.sample/.template).
  * - Every request that needs .env values triggers a single-use, short-lived approval prompt in the
@@ -135,7 +135,7 @@ function validateDotEnvTarget(targetDir, fileName = '.env') {
 const TOOLS = [
   {
     name: 'vynk_status',
-    description: 'Check whether the local Vynk server is reachable and whether its ephemeral RAM MCP/CLI bridge is unlocked. Never exposes secrets.',
+    description: 'Check whether the local Vynk server is reachable and whether its ephemeral RAM MCP/CLI bridge is unlocked. Returns bridge status and record count.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -157,7 +157,7 @@ const TOOLS = [
   },
   {
     name: 'vynk_inject_dotenv',
-    description: 'Request writing a Vynk .env record to <targetDir>/<fileName> without exposing values to the AI context. Requires a single-use approval in the Vynk UI and refuses to overwrite an existing file unless overwrite: true is explicit. Refuses .env.example and symlinks.',
+    description: 'Request writing a Vynk .env record to <targetDir>/<fileName> without returning values in the tool result. Requires a single-use approval in the Vynk UI and refuses to overwrite an existing file unless overwrite: true is explicit. Refuses .env.example and symlinks.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -172,7 +172,7 @@ const TOOLS = [
   },
   {
     name: 'vynk_check_env_parity',
-    description: 'Compare variable names in a local .env.example template against a Vynk .env record after single-use approval in the Vynk UI, without exposing secret values to the AI context.',
+    description: 'Compare variable names in a local .env.example template against a Vynk .env record after single-use approval in the Vynk UI, returning variable names only.',
     inputSchema: {
       type: 'object',
       properties: {

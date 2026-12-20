@@ -1,0 +1,16 @@
+Vynk • Windows x64
+
+1. ZIP'in tamamını kendi hesabında yazabildiğin bir klasöre çıkar.
+2. Vynk.bat dosyasını aç. Edge veya Chrome gerekir. Node.js pakette hazır.
+3. İlk açılışta en az 12 karakterlik bir ana parola belirle. Bu parolayı kaybedersen Vynk parolanı kurtaramaz.
+4. Çıkarken Ctrl+L ile kilitle, pencereyi kapat ve Stop.bat dosyasını çalıştır.
+
+Kasa ve yedek
+Kasa bu klasördeki app\data altında tutulur. Tarayıcı profili de bu klasördedir. Uygulamayı kullandıktan sonra klasörü paylaşma. Dağıtmak için orijinal ZIP'i kullan.
+
+Ayarlar → Yedekler → Şifreli Yedek İndir ile farklı bir konuma yedek al. Eski sürümden taşırken önce eski kasadan yedek alıp uygulamayı durdur. Yeni klasörde kasayı oluştur, ardından Ayarlar → Yedekler → Dosya Seç ile .vynk dosyanı yükle. Bu işlem açık kasanın yerini alır. Yedeğin ana parolasıyla giriş yap. Kayıtlarını kontrol edene kadar eski klasörü sakla.
+
+Geliştirici araçları
+Ayarlar → Geliştirici bölümündeki MCP ve CLI köprüsü isteğe bağlıdır. Açıkken yerel araçlar kayıt bilgilerini okuyabilir. Onay verdiğin araç, paylaşıma açtığın .env değerlerini alıp bir dosyaya yazabilir. Tanımadığın istekleri reddet.
+
+Teknik ayrıntılar için README.md ve SECURITY.md dosyalarına bak.

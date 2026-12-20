@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>vynk — Sıfır Bilgi Yerel Parola ve Sır Yöneticisi</title>
+  <title>vynk — Yerel Parola ve Sır Yöneticisi</title>
   <meta name="description" content="Bilgisayarınızda çalışan, çevrimdışı ve şifreli parola yöneticisi.">
   <meta name="referrer" content="no-referrer">
   <link rel="icon" href="data:,">
@@ -70,8 +70,8 @@
       <!-- State 1: Setup Vault (First Time — 2-step single-pill capsule, zero vertical bloat) -->
       <div id="setupFormSection" style="display: none;">
         <h1 class="hero-headline">
-          <span class="hero-h1-muted" id="txtSetupKicker">Hiçbir Sır</span>
-          <span class="hero-h1-ink" id="txtSetupTitle">Dışarı Çıkmaz.</span>
+          <span class="hero-h1-muted" id="txtSetupKicker">Kasanı</span>
+          <span class="hero-h1-ink" id="txtSetupTitle">Oluştur.</span>
         </h1>
         <p id="txtSetupDesc" class="hero-subline">Bulut yok, hesap yok, izleme yok. Yerel kasanı mühürlemek için bir ana parola belirle.</p>
 
@@ -114,7 +114,7 @@
           </div>
 
           <p class="hero-warning-note">
-            <span id="txtSetupWarning">Sıfır bilgi mimarisi — ana parolanı unutursan kasa kurtarılamaz.</span>
+            <span id="txtSetupWarning">Ana parolanı unutursan kasayı açamazsın.</span>
           </p>
         </form>
       </div>
@@ -396,7 +396,7 @@
           <div class="section-header">
             <div>
               <h2 id="txtAuditTitle" class="section-title">Güvenlik Denetimi & Sağlık Raporu</h2>
-              <p id="txtAuditDesc" class="section-subtitle">Zayıf, tekrarlanan ve risk altındaki parolalarınızı tespit edin</p>
+              <p id="txtAuditDesc" class="section-subtitle">Yerel parola ve 2FA kontrolleri. Harici sızıntı taraması yapılmaz.</p>
             </div>
             <button type="button" id="btnReaudit" class="btn btn-secondary btn-sm">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -408,12 +408,12 @@
             <div class="audit-hero">
               <div class="audit-score-box">
                 <div id="auditScoreCircle" class="score-circle">
-                  <span id="auditScoreVal" class="score-number">100</span>
+                  <span id="auditScoreVal" class="score-number">—</span>
                   <span class="score-label">PUAN</span>
                 </div>
                 <div>
-                  <h3 id="auditHealthRating" style="font-size: 1.25rem; font-weight: 700; color: var(--accent-emerald);">Mükemmel Kasa Güvenliği</h3>
-                  <p id="auditHealthSummary" style="color: var(--text-muted); font-size: 0.88rem; margin-top: 4px;">Parolalarınız yüksek entropiye sahip ve sızıntı tespit edilmedi.</p>
+                  <h3 id="auditHealthRating" style="font-size: 1.25rem; font-weight: 700; color: var(--accent-emerald);"></h3>
+                  <p id="auditHealthSummary" style="color: var(--text-muted); font-size: 0.88rem; margin-top: 4px;"></p>
                 </div>
               </div>
             </div>
@@ -466,7 +466,7 @@
                 </div>
                 <div>
                   <div class="stat-val" id="statTotpCount" style="color: var(--accent-purple);">0</div>
-                  <div class="stat-desc" id="txtStatTotp">2FA Korumalı</div>
+                  <div class="stat-desc" id="txtStatTotp">2FA Kayıtlı</div>
                 </div>
               </div>
             </div>
@@ -563,8 +563,13 @@
             </div>
           </div>
 
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px;">
-            <!-- Card 1: Master Password Change -->
+          <div class="settings-nav" role="group" aria-labelledby="txtSettingsTitle">
+            <button type="button" class="btn btn-sm" data-settings="vault" aria-controls="settingsVault" aria-pressed="true" id="tabVault">Kasa</button>
+            <button type="button" class="btn btn-sm" data-settings="backups" aria-controls="settingsBackups" aria-pressed="false" id="tabBackups">Yedekler</button>
+            <button type="button" class="btn btn-sm" data-settings="developer" aria-controls="settingsDeveloper" aria-pressed="false" id="tabDeveloper">Geliştirici</button>
+          </div>
+
+          <div class="settings-panel" id="settingsVault" aria-labelledby="tabVault">
             <div class="item-card" style="cursor: default;">
               <h3 id="txtCardMasterTitle" style="font-size: 1.1rem; font-weight: 700;">🔐 Ana Parolayı Değiştir</h3>
               <p id="txtCardMasterDesc" style="color: var(--text-muted); font-size: 0.85rem;">Kasanız yeni ana parolayla korunur; kayıtlarınız olduğu gibi kalır.</p>
@@ -582,12 +587,22 @@
                 </button>
               </form>
             </div>
+            <details class="settings-danger" id="resetOptions">
+              <summary id="txtDangerTitle">Kasayı sıfırla</summary>
+              <p id="txtDangerDesc" style="color: var(--text-muted); font-size: 0.85rem;">Kasadaki tüm verileri kalıcı olarak siler ve fabrika ayarlarına döndürür.</p>
 
-            <!-- Card 2: Export / Backup -->
+              <button type="button" id="btnWipeVault" class="btn btn-danger" style="margin-top: 14px;">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                <span id="txtBtnWipe">Kasayı Tamamen Sıfırla</span>
+              </button>
+            </details>
+          </div>
+
+          <div class="settings-panel" id="settingsBackups" aria-labelledby="tabBackups" hidden>
             <div class="item-card" style="cursor: default;">
               <h3 id="txtCardBackupTitle" style="font-size: 1.1rem; font-weight: 700;">💾 Veri Yedekleme (Dışa Aktar)</h3>
               <p id="txtCardBackupDesc" style="color: var(--text-muted); font-size: 0.85rem;">Kasa yedeğinizi güvenli bir dosyaya kaydedin.</p>
-              
+
               <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 14px;">
                 <button type="button" id="btnExportEncrypted" class="btn btn-primary">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -596,11 +611,10 @@
               </div>
             </div>
 
-            <!-- Card 3: Import -->
             <div class="item-card" style="cursor: default;">
               <h3 id="txtCardImportTitle" style="font-size: 1.1rem; font-weight: 700;">📥 İçe Aktar (Geri Yükle)</h3>
               <p id="txtCardImportDesc" style="color: var(--text-muted); font-size: 0.85rem;">Şifreli yedeğinizi geri yükleyin veya başka bir parola yöneticisinden CSV aktarın.</p>
-              
+
               <div style="margin-top: 14px;">
                 <input type="file" id="importFileInput" accept=".vynk,.backup,.json,.csv" style="display: none;">
                 <button type="button" id="btnTriggerImport" class="btn btn-secondary" style="width: 100%;">
@@ -610,21 +624,6 @@
               </div>
             </div>
 
-            <!-- Card 4: Zero-Leak MCP & CLI Bridge -->
-            <div class="item-card" style="cursor: default;">
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-                <h3 id="txtMcpBridgeTitle" style="font-size: 1.1rem; font-weight: 700;">🔌 MCP & CLI Köprüsü</h3>
-                <span id="mcpBridgeBadge" class="badge badge-rose">KAPALI</span>
-              </div>
-              <p id="txtMcpBridgeDesc" style="color: var(--text-muted); font-size: 0.85rem;">Açıkken yerel <code>vynk</code> CLI ve MCP sunucusu yalnızca köprüye açtığınız <code>.env</code> kayıtlarının değerlerini isteyebilir; her istekte kısa ömürlü, tek kullanımlık onay sorulur. Kasa kilitlendiğinde RAM'den silinir.</p>
-              <div style="margin-top: auto; padding-top: 6px;">
-                <button type="button" id="btnToggleMcpBridge" class="btn btn-secondary" style="width: 100%;">
-                  <span id="txtBtnMcpBridge">Köprüyü Etkinleştir (Kilitlenene Kadar)</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Card 4: Time Machine -->
             <div class="item-card time-machine-card" style="cursor: default;">
               <div class="tm-header">
                 <h3 id="txtTimeMachineTitle" style="font-size: 1.1rem; font-weight: 700;">🕰️ Zaman Makinesi</h3>
@@ -636,16 +635,20 @@
               <p id="txtTimeMachineDesc" style="color: var(--text-muted); font-size: 0.85rem;">Kasanın önceki sürümleri bu bilgisayarda şifreli olarak saklanır. Bir sürümü inceleyin, nelerin değişeceğini görün ve tek tıkla geri dönün.</p>
               <div id="timeMachineList" class="tm-list"></div>
             </div>
+          </div>
 
-            <!-- Card 5: Danger Zone -->
-            <div class="item-card" style="cursor: default; border-color: rgba(244, 63, 94, 0.3);">
-              <h3 id="txtDangerTitle" style="font-size: 1.1rem; font-weight: 700; color: var(--accent-rose);">⚠️ Tehlikeli Bölge</h3>
-              <p id="txtDangerDesc" style="color: var(--text-muted); font-size: 0.85rem;">Kasadaki tüm verileri kalıcı olarak siler ve fabrika ayarlarına döndürür.</p>
-              
-              <button type="button" id="btnWipeVault" class="btn btn-danger" style="margin-top: 14px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                <span id="txtBtnWipe">Kasayı Tamamen Sıfırla</span>
-              </button>
+          <div class="settings-panel" id="settingsDeveloper" aria-labelledby="tabDeveloper" hidden>
+            <div class="item-card" style="cursor: default;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                <h3 id="txtMcpBridgeTitle" style="font-size: 1.1rem; font-weight: 700;">🔌 MCP & CLI Köprüsü</h3>
+                <span id="mcpBridgeBadge" class="badge badge-rose">KAPALI</span>
+              </div>
+              <p id="txtMcpBridgeDesc" style="color: var(--text-muted); font-size: 0.85rem;">Yerel araçlar başlık, kullanıcı adı, adres, etiket ve değişken adlarını görebilir. Yalnızca köprüye açtığın .env değerlerini isteyebilirler. Her istek için onay gerekir.</p>
+              <div style="margin-top: auto; padding-top: 6px;">
+                <button type="button" id="btnToggleMcpBridge" class="btn btn-secondary" style="width: 100%;">
+                  <span id="txtBtnMcpBridge">Köprüyü Etkinleştir (Kilitlenene Kadar)</span>
+                </button>
+              </div>
             </div>
           </div>
         </section>
@@ -972,7 +975,7 @@
       </div>
       <div class="modal-body">
         <p id="txtBridgeApprovalDesc" style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 12px;">
-          Yerel bir araç (MCP/CLI) aşağıdaki .env kaydının değerlerini istiyor. Değerler yalnızca bu tek istek için verilir ve yapay zekâ çıktısına yazılmaz.
+          Onaylarsan isteyen yerel araç bu değerleri alır. Araç bunları bir dosyaya yazabilir veya başka bir programa iletebilir.
         </p>
         <div id="bridgeApprovalRecord" class="bridge-approval-record"></div>
         <div id="bridgeApprovalKeys" class="bridge-approval-keys"></div>
@@ -1013,6 +1016,6 @@
   <script src="infra-utils.js"></script>
   <script src="crypto.js"></script>
   <script src="static-i18n.js"></script>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
