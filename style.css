@@ -921,6 +921,11 @@ code {
   position: relative;
 }
 
+/* Generic `button { display: inline-flex }` would otherwise override the hidden attribute. */
+.btn[hidden] {
+  display: none !important;
+}
+
 .btn-primary {
   background: var(--ink-pill-bg);
   color: var(--ink-pill-fg);
