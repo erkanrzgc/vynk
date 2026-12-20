@@ -180,7 +180,7 @@ test('isValidVaultPayload accepts v1/v2 payloads and rejects malformed ones', ()
   assert.equal(VaultUtils.isValidVaultPayload({ ...v2, kdf: { name: 'PBKDF2', iterations: 10 } }), false);
 });
 
-test('buildBridgeSyncPayload sends values only for env records explicitly exposed to the bridge', () => {
+test('buildBridgeSyncPayload never includes env values, even for records exposed to the bridge', () => {
   const items = [
     {
       id: 'login-1',
@@ -241,7 +241,7 @@ test('buildBridgeSyncPayload sends values only for env records explicitly expose
   for (const secret of [
     'LOGIN_PASSWORD_SECRET', 'TOTP_SECRET_SEED', 'RECOVERY-SECRET',
     'SSH_PRIVATE_KEY_SECRET', 'SSH_PASSPHRASE_SECRET', 'AGE_SECRET_KEY_SECRET',
-    'PRIVATE_VALUE_456', 'TRASHED_VALUE_789'
+    'EXPOSED_VALUE_123', 'PRIVATE_VALUE_456', 'TRASHED_VALUE_789'
   ]) {
     assert.ok(!raw.includes(secret), `bridge payload leaked ${secret}`);
   }
@@ -266,13 +266,39 @@ test('buildBridgeSyncPayload sends values only for env records explicitly expose
 
   const exposed = payload.find(i => i.id === 'env-exposed');
   assert.equal(exposed.bridgeExposed, true);
-  assert.deepEqual(exposed.envVars, [{ key: 'PUBLIC_TOKEN', value: 'EXPOSED_VALUE_123' }]);
+  assert.deepEqual(exposed.envVars, [], 'exposed record sync carries variable names only');
   assert.deepEqual(exposed.envKeys, ['PUBLIC_TOKEN', 'BAD']);
 
   const priv = payload.find(i => i.id === 'env-private');
   assert.equal(priv.bridgeExposed, false);
   assert.deepEqual(priv.envVars, []);
   assert.deepEqual(priv.envKeys, ['PRIVATE_TOKEN']);
+});
+
+test('buildBridgeApprovalEnvVars pulls values from the open vault only for the exact requested keys', () => {
+  const item = {
+    id: 'env-1',
+    type: 'env',
+    title: 'Exposed Env',
+    bridgeExposed: true,
+    envVars: [
+      { key: 'ALPHA', value: 'alpha-value' },
+      { key: 'BETA', value: 'beta-value' },
+      { key: 'GAMMA', value: 'gamma-value' }
+    ]
+  };
+
+  assert.deepEqual(VaultUtils.buildBridgeApprovalEnvVars(item, ['BETA', 'ALPHA']), [
+    { key: 'BETA', value: 'beta-value' },
+    { key: 'ALPHA', value: 'alpha-value' }
+  ]);
+  assert.equal(VaultUtils.buildBridgeApprovalEnvVars(item, ['ALPHA', 'MISSING']), null);
+  assert.equal(VaultUtils.buildBridgeApprovalEnvVars({ ...item, bridgeExposed: false }, ['ALPHA']), null);
+  assert.equal(VaultUtils.buildBridgeApprovalEnvVars({ ...item, envVars: [{ key: 'ALPHA', value: 42 }] }, ['ALPHA']), null);
+  assert.equal(VaultUtils.buildBridgeApprovalEnvVars({
+    ...item,
+    envVars: [{ key: 'ALPHA', value: 'one' }, { key: 'ALPHA', value: 'two' }]
+  }, ['ALPHA']), null);
 });
 
 test('pickNewestPayload prefers the most recently updated vault', () => {

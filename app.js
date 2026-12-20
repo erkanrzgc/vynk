@@ -4263,13 +4263,30 @@ class VynkApp {
   async decideBridgeApproval(action) {
     if (!this.currentBridgeApproval || this.bridgeApprovalBusy) return;
     const approvalId = this.currentBridgeApproval.id;
+    const approval = this.currentBridgeApproval;
     this.bridgeApprovalBusy = true;
     if (this.btnBridgeApprovalApprove) this.btnBridgeApprovalApprove.disabled = true;
     if (this.btnBridgeApprovalDeny) this.btnBridgeApprovalDeny.disabled = true;
     try {
+      let body;
+      if (action === 'approve') {
+        // Values are read from the open vault in the browser at the moment of approval;
+        // the server never held them before this request.
+        const record = this.vaultItems.find(i => String(i.id) === String(approval.recordId));
+        const envVars = VaultUtils.buildBridgeApprovalEnvVars(record, approval.keys);
+        if (!envVars) {
+          this.showToast(this.t('bridgeApprovalExpiredToast'), 'error');
+          return;
+        }
+        body = JSON.stringify({ envVars });
+      }
       const res = await fetch(
         `/api/bridge/approvals/${encodeURIComponent(approvalId)}/${action === 'approve' ? 'approve' : 'deny'}`,
-        { method: 'POST', headers: this.apiHeaders() }
+        {
+          method: 'POST',
+          headers: this.apiHeaders(body ? { 'Content-Type': 'application/json' } : {}),
+          body
+        }
       );
       if (res.ok) {
         this.showToast(

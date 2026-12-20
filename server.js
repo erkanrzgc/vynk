@@ -334,6 +334,18 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
 
   function sync(rawItems, rawTtlMs) {
     if (!Array.isArray(rawItems)) throw new HttpError(400, 'Geçersiz köprü verisi');
+    // The server must never hold env values before user approval: reject any payload carrying them.
+    const carriesEnvValues = rawItems.some(item =>
+      item &&
+      typeof item === 'object' &&
+      Array.isArray(item.envVars) &&
+      item.envVars.some(entry =>
+        entry && typeof entry === 'object' && Object.prototype.hasOwnProperty.call(entry, 'value')
+      )
+    );
+    if (carriesEnvValues) {
+      throw new HttpError(400, 'Köprü senkronizasyonu .env değerleri içeremez; yalnızca değişken adları gönderin.');
+    }
     const ttlMs = Math.min(
       MAX_BRIDGE_TTL_MS,
       Math.max(15000, Number(rawTtlMs) || DEFAULT_BRIDGE_TTL_MS)
@@ -342,8 +354,7 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
     if (!bridgeToken) {
       bridgeToken = crypto.randomBytes(32).toString('hex');
     }
-    // Defense in depth: even if the browser sends full records, the server only retains metadata
-    // plus env values for records explicitly exposed to the bridge.
+    // Defense in depth: even if the browser sends full records, the server only retains safe metadata.
     activeItems = buildBridgeSyncPayload(rawItems);
     expiresAtIso = new Date(Date.now() + ttlMs).toISOString();
 
@@ -463,9 +474,8 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
     const id = crypto.randomBytes(16).toString('hex');
     const now = Date.now();
     const expiresAt = now + effectiveApprovalTtlMs;
-    const keys = (Array.isArray(match.envVars) ? match.envVars : [])
-      .filter(e => e && typeof e.key === 'string' && typeof e.value === 'string')
-      .map(e => e.key);
+    const keys = (Array.isArray(match.envKeys) ? match.envKeys : [])
+      .filter(key => typeof key === 'string');
 
     return new Promise((resolve, reject) => {
       const approval = {
@@ -507,18 +517,51 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
     }));
   }
 
-  function decideApproval(id, action) {
+  function validateApprovalValues(approval, body) {
+    const supplied = body && Array.isArray(body.envVars) ? body.envVars : null;
+    if (!supplied) {
+      throw new HttpError(400, 'Onay için envVars değerleri gerekli.');
+    }
+    if (supplied.length !== approval.keys.length) {
+      throw new HttpError(400, 'Gönderilen değişken adları istekteki adlarla birebir eşleşmiyor.');
+    }
+    const seen = new Set();
+    const envVars = [];
+    for (const entry of supplied) {
+      if (!entry || typeof entry.key !== 'string' || typeof entry.value !== 'string') {
+        throw new HttpError(400, 'Onay değerleri geçersiz.');
+      }
+      if (seen.has(entry.key)) {
+        throw new HttpError(400, 'Onay değerlerinde yinelenen değişken adı var.');
+      }
+      seen.add(entry.key);
+      envVars.push({ key: entry.key, value: entry.value });
+    }
+    const requestedKeys = approval.keys.slice().sort();
+    const suppliedKeys = envVars.map(e => e.key).sort();
+    if (requestedKeys.some((key, index) => key !== suppliedKeys[index])) {
+      throw new HttpError(400, 'Gönderilen değişken adları istekteki adlarla birebir eşleşmiyor.');
+    }
+    return envVars;
+  }
+
+  function decideApproval(id, action, body) {
     const approval = pendingApprovals.get(id);
     if (!approval) {
       throw new HttpError(404, 'Onay isteği bulunamadı veya zaten kullanıldı.');
     }
-    pendingApprovals.delete(id);
-    if (approval.timer) clearTimeout(approval.timer);
 
     if (action === 'deny') {
+      pendingApprovals.delete(id);
+      if (approval.timer) clearTimeout(approval.timer);
       approval.reject(new HttpError(403, `Köprü değer isteği kullanıcı tarafından reddedildi: ${approval.recordTitle || approval.recordId}`));
       return { id, approved: false, recordId: approval.recordId };
     }
+
+    // Validate the browser-supplied values before consuming the pending request.
+    const envVars = validateApprovalValues(approval, body);
+    pendingApprovals.delete(id);
+    if (approval.timer) clearTimeout(approval.timer);
 
     // Re-check current bridge state at approval time so revocation/exposure changes take effect.
     if (!bridgeToken || !activeItems) {
@@ -530,7 +573,14 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
       approval.reject(new HttpError(403, 'Kayıt artık köprüye açık değil; onay iptal edildi.'));
       return { id, approved: false, recordId: approval.recordId };
     }
-    approval.resolve(toEnvRecord(current));
+    // Deliver values only to the waiting request; never store them on the bridge snapshot.
+    approval.resolve({
+      id: String(current.id),
+      title: String(current.title || ''),
+      app: String(current.kadranApp || ''),
+      target: String(current.kadranServer || ''),
+      envVars
+    });
     return { id, approved: true, recordId: approval.recordId };
   }
 
@@ -654,7 +704,15 @@ async function handleApi(req, res, pathname, store, bridge) {
   const approvalMatch = BRIDGE_APPROVAL_ACTION_RE.exec(pathname);
   if (approvalMatch) {
     if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
-    sendJson(res, 200, bridge.decideApproval(approvalMatch[1], approvalMatch[2]));
+    const action = approvalMatch[2];
+    let body = null;
+    if (action === 'approve') {
+      if (!isJsonRequest(req)) {
+        throw new HttpError(400, 'Onay için envVars değerleri gerekli.');
+      }
+      body = await readJsonBody(req);
+    }
+    sendJson(res, 200, bridge.decideApproval(approvalMatch[1], action, body));
     return;
   }
 

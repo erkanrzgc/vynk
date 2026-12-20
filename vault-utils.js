@@ -362,8 +362,9 @@
     return Boolean(item && item.deletedAt);
   }
 
-  // Projects a vault item onto the local bridge surface: non-secret metadata only, with
-  // .env values included ONLY when an env record was explicitly exposed to the bridge.
+  // Projects a vault item onto the local bridge surface: non-secret metadata and env
+  // variable NAMES only. The server never receives env values before approval; the browser
+  // supplies them only when the user clicks Approve.
   function toBridgeSyncItem(item) {
     if (!item || typeof item !== 'object' || isTrashed(item)) return null;
     const type = ITEM_TYPES.includes(item.type) ? item.type : 'login';
@@ -374,11 +375,6 @@
       ? sourceVars.map(e => e.key)
       : (Array.isArray(item.envKeys) ? item.envKeys.filter(k => typeof k === 'string') : []);
     const exposed = type === 'env' && item.bridgeExposed === true;
-    const envVars = exposed && Array.isArray(item.envVars)
-      ? item.envVars
-        .filter(e => e && typeof e.key === 'string' && typeof e.value === 'string')
-        .map(e => ({ key: e.key, value: e.value }))
-      : [];
 
     return {
       id: String(item.id || ''),
@@ -395,7 +391,7 @@
       kadranApp: String(item.kadranApp || ''),
       kadranServer: String(item.kadranServer || ''),
       envKeys,
-      envVars,
+      envVars: [],
       bridgeExposed: exposed,
       hasPassword: Boolean(item.password),
       hasTotp: Boolean(item.totp),
@@ -407,6 +403,25 @@
   function buildBridgeSyncPayload(items) {
     if (!Array.isArray(items)) return [];
     return items.map(toBridgeSyncItem).filter(Boolean);
+  }
+
+  // Called in the browser when the user approves a pending bridge request: pulls the exact
+  // requested env values from the open vault item. Returns null if anything does not match.
+  function buildBridgeApprovalEnvVars(item, keys) {
+    if (!item || item.type !== 'env' || item.bridgeExposed !== true) return null;
+    if (!Array.isArray(keys) || !Array.isArray(item.envVars)) return null;
+    const values = new Map();
+    for (const entry of item.envVars) {
+      if (!entry || typeof entry.key !== 'string' || typeof entry.value !== 'string') continue;
+      if (values.has(entry.key)) return null;
+      values.set(entry.key, entry.value);
+    }
+    const envVars = [];
+    for (const key of keys) {
+      if (typeof key !== 'string' || !values.has(key)) return null;
+      envVars.push({ key, value: values.get(key) });
+    }
+    return envVars;
   }
 
   // Drops trashed items older than the retention window
@@ -464,6 +479,7 @@
     isTrashed,
     toBridgeSyncItem,
     buildBridgeSyncPayload,
+    buildBridgeApprovalEnvVars,
     purgeExpiredTrash,
     diffItems
   });

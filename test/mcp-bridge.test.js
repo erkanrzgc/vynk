@@ -9,6 +9,7 @@ const { execFileSync } = require('node:child_process');
 const { createServer } = require('../server.js');
 const { createMcpDispatcher } = require('../mcp-server.js');
 const { runCli } = require('../vynk.js');
+const VaultUtils = require('../vault-utils.js');
 
 const SESSION_TOKEN = 'd4'.repeat(32);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -148,11 +149,35 @@ async function waitForPendingApproval({ timeoutMs = 3000, count = 1 } = {}) {
   throw new Error('Timed out waiting for a pending bridge approval');
 }
 
-function decideApproval(id, action) {
-  return serverApi('POST', `/api/bridge/approvals/${id}/${action}`);
+function envVarsFromVault(vaultItems, recordId, keys) {
+  const item = vaultItems.find(i => String(i.id) === String(recordId));
+  assert.ok(item, `vault item ${recordId} missing for approval`);
+  assert.equal(item.bridgeExposed, true);
+  return keys.map(key => {
+    const entry = (item.envVars || []).find(e => e && e.key === key);
+    assert.ok(entry, `vault env key ${key} missing`);
+    return { key, value: entry.value };
+  });
 }
 
-async function startIsolatedBridge(items, { approvalTtlMs } = {}) {
+function decideApproval(id, action, envVars) {
+  const body = action === 'approve' && envVars !== undefined ? { envVars } : undefined;
+  return serverApi('POST', `/api/bridge/approvals/${id}/${action}`, body);
+}
+
+async function waitForIsolatedApproval(isolated, { timeoutMs = 3000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await isolated.api('GET', '/api/bridge/approvals');
+    assert.equal(res.status, 200);
+    const approvals = res.json.approvals || [];
+    if (approvals.length > 0) return approvals[0];
+    await sleep(15);
+  }
+  throw new Error('Timed out waiting for an isolated bridge approval');
+}
+
+async function startIsolatedBridge(vaultItems, { approvalTtlMs } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vynk-mcp-isolated-'));
   const file = path.join(dir, 'bridge.token');
   const srv = createServer({
@@ -168,13 +193,17 @@ async function startIsolatedBridge(items, { approvalTtlMs } = {}) {
     const creds = JSON.parse(fs.readFileSync(file, 'utf8'));
     return httpJson(p, method, urlPath, { 'X-Vynk-Bridge-Token': creds.token }, body);
   };
-  const sync = await api('POST', '/api/bridge/sync', { items, ttlMs: 60000 });
+  const sync = await api('POST', '/api/bridge/sync', {
+    items: VaultUtils.buildBridgeSyncPayload(vaultItems),
+    ttlMs: 60000
+  });
   assert.equal(sync.status, 200);
   return {
     port: p,
     file,
     api,
     bridge,
+    vaultItems,
     async stop() {
       await new Promise(resolve => srv.close(resolve));
       fs.rmSync(dir, { recursive: true, force: true });
@@ -250,8 +279,87 @@ test('MCP initialize and tools/list expose only safe zero-leak capability tools 
   assert.equal(injectTool.inputSchema.properties.overwrite.default, false);
 });
 
+test('bridge sync rejects any payload carrying .env values, even for exposed records', async () => {
+  const rawSync = await serverApi('POST', '/api/bridge/sync', { items: SAMPLE_ITEMS, ttlMs: 60000 });
+  assert.equal(rawSync.status, 400);
+  assert.match(rawSync.json.error, /değer|value|env/i);
+  for (const secret of ALL_SECRETS) assert.ok(!rawSync.raw.includes(secret));
+  assert.equal((await serverApi('GET', '/api/bridge/status')).json.enabled, false);
+  assert.equal(fs.existsSync(bridgeFile), false, 'rejected sync must not create a bridge token');
+
+  const sanitized = VaultUtils.buildBridgeSyncPayload(SAMPLE_ITEMS);
+  for (const item of sanitized) {
+    assert.equal(item.envVars.length, 0, `${item.id} sync payload must never carry env values`);
+  }
+});
+
+test('critical: an agent with both bridge token and session token cannot self-approve real env values', async () => {
+  const isolated = await startIsolatedBridge(SAMPLE_ITEMS);
+  try {
+    // 1. Local process fetches the UI HTML and extracts the per-start session token.
+    const html = await httpJson(isolated.port, 'GET', '/', {});
+    assert.equal(html.status, 200);
+    const match = /<meta name="session-token" content="([^"]+)">/.exec(html.raw);
+    assert.ok(match, 'session token meta tag missing');
+    const stolenSessionToken = match[1];
+    assert.equal(stolenSessionToken, SESSION_TOKEN);
+    const attackerApi = (method, urlPath, body) =>
+      httpJson(isolated.port, method, urlPath, { 'X-Vault-Token': stolenSessionToken }, body);
+
+    // 2. Agent holds data/bridge.token and opens a value request.
+    const pending = isolated.bridge('POST', '/api/bridge/client/env', { idOrTitle: 'nabiz' });
+    const approval = await waitForIsolatedApproval(isolated);
+    let settled = false;
+    pending.then(() => { settled = true; }, () => { settled = true; });
+
+    // 3. Self-approval without a body must fail and must not deliver values.
+    const noBody = await attackerApi('POST', `/api/bridge/approvals/${approval.id}/approve`);
+    assert.equal(noBody.status, 400);
+    assert.match(noBody.json.error, /envVars|değer|gerekli/i);
+    for (const secret of ALL_SECRETS) assert.ok(!noBody.raw.includes(secret));
+    await sleep(40);
+    assert.equal(settled, false, 'pending request must remain waiting after empty self-approval');
+    assert.equal((await attackerApi('GET', '/api/bridge/approvals')).json.approvals.length, 1);
+
+    // 4. Self-approval with keys that do not exactly match the request must be rejected.
+    const wrongKeys = await attackerApi('POST', `/api/bridge/approvals/${approval.id}/approve`, {
+      envVars: [
+        { key: 'PING_TOKEN', value: 'ATTACKER_VALUE' },
+        { key: 'EXTRA_KEY', value: 'ATTACKER_EXTRA' }
+      ]
+    });
+    assert.equal(wrongKeys.status, 400);
+    await sleep(40);
+    assert.equal(settled, false, 'pending request must remain waiting after mismatched keys');
+
+    // 5. Even with valid key names, the agent can only inject its own fake values;
+    //    the real secrets are not on the server until the browser approves.
+    const fakeApprove = await attackerApi('POST', `/api/bridge/approvals/${approval.id}/approve`, {
+      envVars: [
+        { key: 'PING_TOKEN', value: 'ATTACKER_FAKE_1' },
+        { key: 'TELEGRAM_TOKEN', value: 'ATTACKER_FAKE_2' }
+      ]
+    });
+    assert.equal(fakeApprove.status, 200);
+    const result = await pending;
+    assert.equal(result.status, 200);
+    assert.ok(!result.raw.includes('SECRET_PING_VALUE_999'), 'real secret leaked from server');
+    assert.ok(!result.raw.includes('SECRET_TG_BOT_888'), 'real secret leaked from server');
+    assert.deepEqual(result.json.envVars, [
+      { key: 'PING_TOKEN', value: 'ATTACKER_FAKE_1' },
+      { key: 'TELEGRAM_TOKEN', value: 'ATTACKER_FAKE_2' }
+    ]);
+    for (const secret of ALL_SECRETS) assert.ok(!fakeApprove.raw.includes(secret));
+  } finally {
+    await isolated.stop();
+  }
+});
+
 test('unlocked bridge exposes metadata & variable names only — zero secrets ever reach MCP output', async () => {
-  const sync = await serverApi('POST', '/api/bridge/sync', { items: SAMPLE_ITEMS, ttlMs: 60000 });
+  const sync = await serverApi('POST', '/api/bridge/sync', {
+    items: VaultUtils.buildBridgeSyncPayload(SAMPLE_ITEMS),
+    ttlMs: 60000
+  });
   assert.equal(sync.status, 200);
   assert.equal(sync.json.enabled, true);
   assert.equal(sync.json.itemCount, 5, 'trashed item must be excluded from bridge');
@@ -303,11 +411,12 @@ test('value requests require a single-use in-UI approval listing record and vari
     assert.ok(!denied.raw.includes(secret), `denied response leaked secret: ${secret}`);
   }
 
-  // Approving delivers values exactly once
+  // Approving with browser-supplied vault values delivers them exactly once
   const approvedReq = bridgeApi('POST', '/api/bridge/client/env', { idOrTitle: 'Heartbeat Worker' });
   const approval2 = await waitForPendingApproval();
   assert.notEqual(approval2.id, approval.id);
-  assert.equal((await decideApproval(approval2.id, 'approve')).status, 200);
+  const approval2Values = envVarsFromVault(SAMPLE_ITEMS, approval2.recordId, approval2.keys);
+  assert.equal((await decideApproval(approval2.id, 'approve', approval2Values)).status, 200);
   const approved = await approvedReq;
   assert.equal(approved.status, 200);
   assert.equal(approved.json.title, 'Heartbeat Worker');
@@ -317,7 +426,7 @@ test('value requests require a single-use in-UI approval listing record and vari
   ]);
 
   // The approval is consumed and cannot be reused
-  const reuse = await decideApproval(approval2.id, 'approve');
+  const reuse = await decideApproval(approval2.id, 'approve', approval2Values);
   assert.ok([404, 409, 410].includes(reuse.status), `reused approval returned ${reuse.status}`);
 
   // Every new value request prompts again with a fresh approval id
@@ -345,7 +454,7 @@ test('only exact env matches are accepted; non-exposed and similar titles never 
   const exactReq = bridgeApi('POST', '/api/bridge/client/env', { idOrTitle: 'Heartbeat Worker' });
   const approval = await waitForPendingApproval();
   assert.equal(approval.recordId, 'env-1');
-  await decideApproval(approval.id, 'approve');
+  await decideApproval(approval.id, 'approve', envVarsFromVault(SAMPLE_ITEMS, 'env-1', approval.keys));
   const exact = await exactReq;
   assert.equal(exact.status, 200);
   assert.deepEqual(exact.json.envVars.map(e => e.key), ['PING_TOKEN', 'TELEGRAM_TOKEN']);
@@ -384,15 +493,10 @@ test('multiple exact env matches return candidate list error instead of guessing
 
     // Disambiguating by exact id still requires approval and returns only that record
     const exactReq = isolated.bridge('POST', '/api/bridge/client/env', { idOrTitle: 'dup-2' });
-    let approval = null;
-    for (let i = 0; i < 100 && !approval; i++) {
-      const list = await isolated.api('GET', '/api/bridge/approvals');
-      approval = list.json.approvals[0] || null;
-      if (!approval) await sleep(15);
-    }
-    assert.ok(approval);
+    const approval = await waitForIsolatedApproval(isolated);
     assert.equal(approval.recordId, 'dup-2');
-    await isolated.api('POST', `/api/bridge/approvals/${approval.id}/approve`);
+    const dupValues = envVarsFromVault(isolated.vaultItems, 'dup-2', approval.keys);
+    await isolated.api('POST', `/api/bridge/approvals/${approval.id}/approve`, { envVars: dupValues });
     const exact = await exactReq;
     assert.equal(exact.status, 200);
     assert.deepEqual(exact.json.envVars, [{ key: 'TWO', value: 'SECRET_TWO_222' }]);
@@ -441,7 +545,10 @@ test('vynk_inject_dotenv and vynk_check_env_parity require approval, refuse sile
   const parityApproval = await waitForPendingApproval();
   assert.equal(parityApproval.recordTitle, 'Heartbeat Worker');
   assert.deepEqual(parityApproval.keys, ['PING_TOKEN', 'TELEGRAM_TOKEN']);
-  assert.equal((await decideApproval(parityApproval.id, 'approve')).status, 200);
+  assert.equal(
+    (await decideApproval(parityApproval.id, 'approve', envVarsFromVault(SAMPLE_ITEMS, parityApproval.recordId, parityApproval.keys))).status,
+    200
+  );
   const parityResp = await parityPromise;
   const parityText = parityResp.result.content[0].text;
   for (const secret of ALL_SECRETS) assert.ok(!parityText.includes(secret));
@@ -477,7 +584,10 @@ test('vynk_inject_dotenv and vynk_check_env_parity require approval, refuse sile
   });
   const injectApproval = await waitForPendingApproval();
   assert.deepEqual(injectApproval.keys, ['PING_TOKEN', 'TELEGRAM_TOKEN']);
-  assert.equal((await decideApproval(injectApproval.id, 'approve')).status, 200);
+  assert.equal(
+    (await decideApproval(injectApproval.id, 'approve', envVarsFromVault(SAMPLE_ITEMS, injectApproval.recordId, injectApproval.keys))).status,
+    200
+  );
   const injectResp = await injectPromise;
   assert.equal(injectResp.result.isError, false);
   const injectText = injectResp.result.content[0].text;
@@ -514,7 +624,7 @@ test('vynk_inject_dotenv and vynk_check_env_parity require approval, refuse sile
     params: { name: 'vynk_inject_dotenv', arguments: { item: 'Heartbeat Worker', targetDir: projDir, overwrite: true } }
   });
   const overwriteApproval = await waitForPendingApproval();
-  await decideApproval(overwriteApproval.id, 'approve');
+  await decideApproval(overwriteApproval.id, 'approve', envVarsFromVault(SAMPLE_ITEMS, overwriteApproval.recordId, overwriteApproval.keys));
   const overwritten = await overwritePromise;
   assert.equal(overwritten.result.isError, false);
   assert.match(fs.readFileSync(outPath, 'utf8'), /PING_TOKEN=SECRET_PING_VALUE_999/);
@@ -546,7 +656,10 @@ test('vynk CLI `run` injects secrets directly into child process RAM without wri
   );
   const approval = await waitForPendingApproval();
   assert.deepEqual(approval.keys, ['PING_TOKEN', 'TELEGRAM_TOKEN']);
-  assert.equal((await decideApproval(approval.id, 'approve')).status, 200);
+  assert.equal(
+    (await decideApproval(approval.id, 'approve', envVarsFromVault(SAMPLE_ITEMS, approval.recordId, approval.keys))).status,
+    200
+  );
   const exitCode = await runPromise;
   assert.equal(exitCode, 0);
   assert.equal(fs.readFileSync(outProof, 'utf8'), 'SECRET_PING_VALUE_999:SECRET_TG_BOT_888');
@@ -566,7 +679,7 @@ test('vynk CLI inject refuses silent overwrite and supports explicit --overwrite
 
   const overwritePromise = runCli(['inject', 'nabiz', cliDir, '--overwrite'], { bridgeFile });
   const approval = await waitForPendingApproval();
-  await decideApproval(approval.id, 'approve');
+  await decideApproval(approval.id, 'approve', envVarsFromVault(SAMPLE_ITEMS, approval.recordId, approval.keys));
   const overwriteCode = await overwritePromise;
   assert.equal(overwriteCode, 0);
   const content = fs.readFileSync(outPath, 'utf8');
