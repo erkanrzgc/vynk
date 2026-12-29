@@ -1070,8 +1070,23 @@ code {
 .app-brand {
   display: inline-flex;
   align-items: center;
+  gap: 9px;
   color: var(--text-main);
   text-decoration: none;
+}
+
+.hero-nav-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.brand-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
 }
 
 .app-brand .wordmark {

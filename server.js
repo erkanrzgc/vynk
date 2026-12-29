@@ -61,7 +61,8 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.woff2': 'font/woff2',
-  '.webp': 'image/webp'
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml; charset=utf-8'
 };
 
 const SECURITY_HEADERS = {
