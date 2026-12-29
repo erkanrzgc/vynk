@@ -1,6 +1,9 @@
 import { PASSWORD_MASK, TOTP_PLACEHOLDER, DAY_MS, createEl, createIcon, ICONS } from './dom.js';
 
 export class VaultList {
+  selectedItemId = null;
+  lastFilteredIds = [];
+
   constructor(app) {
     this.app = app;
   }
@@ -136,15 +139,45 @@ export class VaultList {
     this.app.viewCategoryDesc.textContent = info.d;
 
     if (filtered.length === 0) {
+      this.selectedItemId = null;
+      this.lastFilteredIds = [];
       this.app.totp.syncTotpTicker();
       this.app.itemsGrid.append(this.createEmptyState());
+      this.renderDetailPane(null);
       return;
     }
 
+    this.lastFilteredIds = filtered.map(item => item.id);
+    if (!this.selectedItemId || !this.lastFilteredIds.includes(this.selectedItemId)) {
+      this.selectedItemId = filtered[0].id;
+    }
+
     filtered.forEach(item => {
-      this.app.itemsGrid.appendChild(this.createItemCard(item));
+      this.app.itemsGrid.appendChild(this.createItemCard(item, item.id === this.selectedItemId));
     });
+    const selectedItem = filtered.find(item => item.id === this.selectedItemId) || filtered[0];
+    this.renderDetailPane(selectedItem);
     this.app.totp.syncTotpTicker();
+  }
+
+  selectItem(itemId) {
+    if (!itemId || this.selectedItemId === itemId) return;
+    this.selectedItemId = itemId;
+    this.renderItems();
+  }
+
+  moveSelection(delta) {
+    if (this.lastFilteredIds.length === 0) return;
+    const idx = this.lastFilteredIds.indexOf(this.selectedItemId);
+    const nextIdx = idx === -1
+      ? 0
+      : (idx + delta + this.lastFilteredIds.length) % this.lastFilteredIds.length;
+    this.selectedItemId = this.lastFilteredIds[nextIdx];
+    this.renderItems();
+    const activeRow = this.app.itemsGrid && this.app.itemsGrid.querySelector('.item-card.is-selected');
+    if (activeRow && typeof activeRow.scrollIntoView === 'function') {
+      activeRow.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   createEmptyState() {
@@ -428,7 +461,193 @@ export class VaultList {
     return item.url || item.username || item.cardHolder || '';
   }
 
-  createItemCard(item) {
+  createDetailField(label, value, { copyValue = '', isSensitive = false, revealValue = '' } = {}) {
+    let revealed = false;
+    const valEl = createEl('span', { className: 'detail-field-val', text: value });
+    const actions = [];
+    if (revealValue) {
+      const revealBtn = createEl('button', {
+        type: 'button',
+        className: 'copy-mini-btn detail-reveal-btn',
+        text: this.app.t('detailReveal')
+      });
+      revealBtn.addEventListener('click', () => {
+        revealed = !revealed;
+        valEl.textContent = revealed ? revealValue : value;
+        revealBtn.textContent = revealed ? this.app.t('detailHide') : this.app.t('detailReveal');
+      });
+      actions.push(revealBtn);
+    }
+    if (copyValue) {
+      const copyBtn = createEl('button', {
+        type: 'button',
+        className: 'copy-mini-btn',
+        text: this.app.t('copyBtn')
+      });
+      copyBtn.addEventListener('click', () => {
+        this.app.clipboard.copyToClipboard(copyValue, isSensitive);
+      });
+      actions.push(copyBtn);
+    }
+    return createEl('div', { className: 'detail-field-row' }, [
+      createEl('div', { className: 'detail-field-meta' }, [
+        createEl('span', { className: 'detail-field-label', text: label }),
+        valEl
+      ]),
+      actions.length ? createEl('div', { className: 'detail-field-actions' }, actions) : null
+    ]);
+  }
+
+  renderDetailPane(item) {
+    const pane = this.app.itemDetailPane;
+    if (!pane) return;
+    pane.replaceChildren();
+
+    if (!item) {
+      pane.append(createEl('div', { className: 'detail-empty' }, [
+        createIcon('<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'),
+        createEl('h3', { text: this.app.t('detailEmptyTitle') }),
+        createEl('p', { text: this.app.t('detailEmptyDesc') })
+      ]));
+      return;
+    }
+
+    const isTr = this.app.lang === 'tr';
+    const trashed = VaultUtils.isTrashed(item);
+    const headerActions = [];
+    if (trashed) {
+      const restoreBtn = createEl('button', { type: 'button', className: 'btn btn-primary btn-sm', text: this.app.t('restoreBtn') });
+      restoreBtn.addEventListener('click', () => this.restoreItemFromTrash(item.id));
+      const purgeBtn = createEl('button', { type: 'button', className: 'btn btn-danger btn-sm', text: this.app.t('deleteForever') });
+      purgeBtn.addEventListener('click', () => this.deleteItemForever(item.id));
+      headerActions.push(restoreBtn, purgeBtn);
+    } else {
+      const editBtn = createEl('button', { type: 'button', className: 'btn btn-primary btn-sm', text: isTr ? 'Düzenle' : 'Edit' });
+      editBtn.addEventListener('click', () => this.app.editor.openEditModal(item));
+      const favBtn = this.createActionButton(`fav-btn${item.isFavorite ? ' active' : ''}`, isTr ? 'Favori' : 'Favorite', ICONS.star);
+      favBtn.firstElementChild.setAttribute('fill', item.isFavorite ? '#fbbf24' : 'none');
+      favBtn.addEventListener('click', () => {
+        this.app.commitItems(this.app.vaultItems.map(i => (i.id === item.id ? { ...i, isFavorite: !i.isFavorite } : i)));
+      });
+      const delBtn = this.createActionButton('delete-btn', isTr ? 'Sil' : 'Delete', ICONS.trash);
+      delBtn.style.color = 'var(--accent-rose)';
+      delBtn.addEventListener('click', () => this.moveItemToTrash(item));
+      headerActions.push(editBtn, favBtn, delBtn);
+    }
+
+    const fields = [];
+    if (item.type === 'login') {
+      if (item.username) fields.push(this.createDetailField(isTr ? 'Kullanıcı Adı' : 'Username', item.username, { copyValue: trashed ? '' : item.username }));
+      if (item.password) fields.push(this.createDetailField(isTr ? 'Parola' : 'Password', PASSWORD_MASK, { copyValue: trashed ? '' : item.password, isSensitive: true, revealValue: trashed ? '' : item.password }));
+      if (item.url) fields.push(this.createDetailField('URL', item.url, { copyValue: item.url }));
+      if (!trashed && this.app.totp.hasValidTotp(item)) fields.push(this.createTotpPreviewRow(item));
+    } else if (item.type === 'card') {
+      const digits = (item.cardNumber || '').replace(/\D/g, '');
+      const masked = `•••• •••• •••• ${digits ? digits.slice(-4) : '••••'}`;
+      if (item.cardHolder) fields.push(this.createDetailField(isTr ? 'Kart Sahibi' : 'Cardholder', item.cardHolder, { copyValue: item.cardHolder }));
+      fields.push(this.createDetailField(isTr ? 'Kart Numarası' : 'Card Number', masked, { copyValue: trashed ? '' : digits, isSensitive: true, revealValue: trashed ? '' : (item.cardNumber || '') }));
+      if (item.cardExpiry) fields.push(this.createDetailField(isTr ? 'Son Kullanma' : 'Expiry', item.cardExpiry, { copyValue: item.cardExpiry }));
+      if (item.cardCvv) fields.push(this.createDetailField('CVV', '•••', { copyValue: trashed ? '' : item.cardCvv, isSensitive: true, revealValue: trashed ? '' : item.cardCvv }));
+    } else if (item.type === 'api') {
+      if (item.apiKey) fields.push(this.createDetailField('API Key', PASSWORD_MASK, { copyValue: trashed ? '' : item.apiKey, isSensitive: true, revealValue: trashed ? '' : item.apiKey }));
+      if (item.apiSecret) fields.push(this.createDetailField('API Secret', PASSWORD_MASK, { copyValue: trashed ? '' : item.apiSecret, isSensitive: true, revealValue: trashed ? '' : item.apiSecret }));
+    } else if (item.type === 'ssh') {
+      if (item.sshHost) fields.push(this.createDetailField('Host', item.sshHost, { copyValue: item.sshHost }));
+      if (item.sshFingerprint) fields.push(this.createDetailField('SHA256 Fingerprint', item.sshFingerprint, { copyValue: item.sshFingerprint }));
+      if (item.sshPublicKey) fields.push(this.createDetailField('SSH Public Key', item.sshPublicKey.slice(0, 42) + '…', { copyValue: item.sshPublicKey, revealValue: item.sshPublicKey }));
+      if (item.sshPrivateKey) fields.push(this.createDetailField('SSH Private Key', PASSWORD_MASK, { copyValue: trashed ? '' : item.sshPrivateKey, isSensitive: true }));
+      if (item.agePublicKey) fields.push(this.createDetailField('age Public Key', item.agePublicKey, { copyValue: item.agePublicKey }));
+      if (item.ageSecretKey) fields.push(this.createDetailField('age Secret Key', PASSWORD_MASK, { copyValue: trashed ? '' : item.ageSecretKey, isSensitive: true }));
+      if (!trashed && item.sshPublicKey && (item.sshRole === 'admin' || item.sshRole === 'deploy')) {
+        const authBtn = createEl('button', { type: 'button', className: 'btn btn-secondary btn-sm', text: `⚡ ${this.app.t('copyKadranAuthBtn')}` });
+        authBtn.addEventListener('click', async () => {
+          try {
+            const authLine = await window.InfraUtils.buildKadranAuthorizedKey(item.sshPublicKey, {
+              role: item.sshRole,
+              deployApps: item.sshDeployApps || ''
+            });
+            await this.app.clipboard.copyToClipboard(authLine, false, this.app.t('kadranAuthKeyCopied'));
+          } catch {
+            this.app.showToast(this.app.t('sshInvalidDeployScope'), 'error');
+          }
+        });
+        fields.push(createEl('div', { className: 'env-card-actions' }, [authBtn]));
+      }
+    } else if (item.type === 'env') {
+      const vars = Array.isArray(item.envVars) ? item.envVars : [];
+      vars.forEach(entry => {
+        fields.push(this.createDetailField(entry.key, PASSWORD_MASK, {
+          copyValue: trashed ? '' : entry.value,
+          isSensitive: true,
+          revealValue: trashed ? '' : entry.value
+        }));
+      });
+      if (!trashed && vars.length > 0) {
+        const copyEnvBtn = createEl('button', { type: 'button', className: 'btn btn-secondary btn-sm', text: isTr ? '📄 .env Kopyala' : '📄 Copy .env' });
+        copyEnvBtn.addEventListener('click', () => {
+          this.app.clipboard.copyToClipboard(window.InfraUtils.serializeDotEnv(vars), true, this.app.t('envCopied'));
+        });
+        const copyNamesBtn = createEl('button', { type: 'button', className: 'btn btn-secondary btn-sm', text: isTr ? 'Adlar' : 'Names' });
+        copyNamesBtn.addEventListener('click', () => {
+          this.app.clipboard.copyToClipboard(vars.map(v => v.key).join(', '), false, this.app.t('envNamesCopied'));
+        });
+        const actionBtns = [copyEnvBtn, copyNamesBtn];
+        const runTarget = item.kadranApp || item.title;
+        if (runTarget) {
+          const runBtn = createEl('button', { type: 'button', className: 'btn btn-secondary btn-sm', text: '🚀 vynk run' });
+          runBtn.addEventListener('click', () => {
+            const safeTarget = /\s/.test(runTarget) ? `"${runTarget.replace(/"/g, '\\"')}"` : runTarget;
+            this.app.clipboard.copyToClipboard(`node vynk.js run ${safeTarget} -- `, false, this.app.t('vynkRunCopied'));
+          });
+          actionBtns.push(runBtn);
+        }
+        fields.push(createEl('div', { className: 'env-card-actions' }, actionBtns));
+      }
+    }
+
+    const badges = [];
+    if (item.type === 'env' && item.bridgeExposed) {
+      badges.push(createEl('span', { className: 'badge badge-emerald', text: this.app.t('detailBridgeExposed') }));
+    }
+    if (!trashed && Array.isArray(item.tags)) {
+      item.tags.forEach(tag => {
+        const chip = createEl('span', { className: 'card-tag-chip', text: `#${tag}` });
+        chip.addEventListener('click', () => {
+          this.app.selectedTag = this.app.selectedTag === tag ? '' : tag;
+          this.renderItems();
+        });
+        badges.push(chip);
+      });
+    }
+
+    const notesSection = item.notes
+      ? createEl('div', { className: 'detail-notes' }, [
+        createEl('span', { className: 'detail-field-label', text: this.app.t('detailNotes') }),
+        createEl('pre', { className: 'detail-notes-body', text: item.notes })
+      ])
+      : null;
+
+    pane.append(...[
+      createEl('div', { className: 'detail-header' }, [
+        createEl('div', { className: 'item-card-info' }, [
+          this.createAvatar(item),
+          createEl('div', { className: 'detail-titles' }, [
+            createEl('h3', { text: item.title }),
+            createEl('span', { text: this.itemSubtitle(item) })
+          ])
+        ]),
+        createEl('div', { className: 'detail-actions' }, headerActions)
+      ]),
+      badges.length ? createEl('div', { className: 'item-footer-badges' }, badges) : null,
+      fields.length ? createEl('div', { className: 'detail-fields' }, fields) : null,
+      notesSection,
+      createEl('div', { className: 'detail-footer' }, [
+        createEl('span', { text: `${this.app.t('detailUpdated')}: ${new Date(item.updatedAt || item.createdAt).toLocaleString()}` })
+      ])
+    ].filter(Boolean));
+  }
+
+  createItemCard(item, isSelected = false) {
     const typeBadges = {
       login: { className: 'badge badge-cyan', text: this.app.t('logins') },
       ssh: { className: 'badge badge-emerald', text: 'SSH / age' },
@@ -449,24 +668,18 @@ export class VaultList {
       })
       : null;
 
-    const tagChips = !trashed && Array.isArray(item.tags)
-      ? item.tags.slice(0, 3).map(tag => {
-        const chip = createEl('span', { className: 'card-tag-chip', text: `#${tag}` });
-        chip.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this.app.selectedTag = this.app.selectedTag === tag ? '' : tag;
-          this.renderItems();
-        });
-        return chip;
-      })
-      : [];
+    const bridgeBadge = !trashed && item.type === 'env' && item.bridgeExposed
+      ? createEl('span', { className: 'badge badge-emerald', text: this.app.t('detailBridgeExposed') })
+      : null;
 
     const footerBadges = createEl('div', { className: 'item-footer-badges' }, [
       badge ? createEl('span', badge) : null,
       has2fa ? createEl('span', { className: 'badge badge-purple', text: '2FA' }) : null,
-      recoveryBadge,
-      ...tagChips
+      bridgeBadge,
+      recoveryBadge
     ]);
+
+    const compactTotp = !trashed && has2fa ? this.createTotpPreviewRow(item) : null;
 
     if (trashed) {
       const restoreBtn = this.createActionButton('restore-btn', this.app.t('restoreBtn'), ICONS.restore);
@@ -484,7 +697,7 @@ export class VaultList {
       });
 
       const days = this.trashDaysRemaining(item);
-      return createEl('div', { className: 'item-card is-trashed' }, [
+      const row = createEl('div', { className: `item-card item-row is-trashed${isSelected ? ' is-selected' : ''}` }, [
         createEl('div', { className: 'item-card-top' }, [
           createEl('div', { className: 'item-card-info' }, [
             this.createAvatar(item),
@@ -495,12 +708,13 @@ export class VaultList {
           ]),
           createEl('div', { className: 'card-actions' }, [restoreBtn, purgeBtn])
         ]),
-        createEl('div', { className: 'item-fields-preview' }, this.createFieldsPreview(item)),
         createEl('div', { className: 'item-card-footer' }, [
           footerBadges,
           createEl('span', { className: 'trash-countdown', text: this.app.tf('daysLeft', { n: days }) })
         ])
       ]);
+      row.addEventListener('click', () => this.selectItem(item.id));
+      return row;
     }
 
     const isTrUi = this.app.lang === 'tr';
@@ -510,7 +724,7 @@ export class VaultList {
     const deleteBtn = this.createActionButton('delete-btn', isTrUi ? 'Sil' : 'Delete', ICONS.trash);
     deleteBtn.style.color = 'var(--accent-rose)';
 
-    const card = createEl('div', { className: 'item-card' }, [
+    const card = createEl('div', { className: `item-card item-row${isSelected ? ' is-selected' : ''}` }, [
       createEl('div', { className: 'item-card-top' }, [
         createEl('div', { className: 'item-card-info' }, [
           this.createAvatar(item),
@@ -521,10 +735,9 @@ export class VaultList {
         ]),
         createEl('div', { className: 'card-actions' }, [favBtn, editBtn, deleteBtn])
       ]),
-      createEl('div', { className: 'item-fields-preview' }, this.createFieldsPreview(item)),
+      compactTotp,
       createEl('div', { className: 'item-card-footer' }, [
-        footerBadges,
-        createEl('span', { text: new Date(item.updatedAt || item.createdAt).toLocaleDateString() })
+        footerBadges
       ])
     ]);
 
@@ -544,6 +757,10 @@ export class VaultList {
     });
 
     card.addEventListener('click', () => {
+      this.selectItem(item.id);
+    });
+
+    card.addEventListener('dblclick', () => {
       this.app.editor.openEditModal(item);
     });
 

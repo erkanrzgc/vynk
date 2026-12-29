@@ -125,6 +125,16 @@ export class PasswordTools {
         }))
       : [];
 
+    const unprotectedSshIssues = active
+      .filter(item => item.type === 'ssh' && item.sshPrivateKey && !item.sshPassphrase)
+      .map(item => ({
+        type: 'ssh-no-passphrase',
+        item,
+        desc: `${item.title}: ${this.app.t('sshNoPassphraseAlert')}`
+      }));
+
+    const bridgeExposedCount = active.filter(item => item.type === 'env' && item.bridgeExposed === true).length;
+
     return {
       totalItemsCount: active.length,
       totalLogins: withPassword.length,
@@ -133,7 +143,8 @@ export class PasswordTools {
       reusedCount: reusedGroups.reduce((sum, items) => sum + items.length, 0),
       totpCount,
       missingTotpCount: missingTotpIssues.length,
-      issues: [...badAgeIssues, ...weakIssues, ...reusedIssues, ...lowRecoveryIssues, ...missingTotpIssues]
+      bridgeExposedCount,
+      issues: [...badAgeIssues, ...weakIssues, ...reusedIssues, ...unprotectedSshIssues, ...lowRecoveryIssues, ...missingTotpIssues]
     };
   }
 
@@ -183,6 +194,7 @@ export class PasswordTools {
       'bad-age': 'var(--accent-rose)',
       weak: 'var(--accent-rose)',
       reused: 'var(--accent-amber)',
+      'ssh-no-passphrase': 'var(--accent-amber)',
       'low-recovery': 'var(--accent-amber)',
       'missing-totp': 'var(--accent-purple)'
     };

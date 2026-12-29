@@ -25,6 +25,12 @@ export class BridgeController {
     if (this.app.txtBtnMcpBridge) {
       this.app.txtBtnMcpBridge.textContent = this.isMcpBridgeEnabled ? this.app.t('mcpBridgeDisableBtn') : this.app.t('mcpBridgeEnableBtn');
     }
+    if (this.app.btnQuickBridge) {
+      this.app.btnQuickBridge.classList.toggle('is-active', this.isMcpBridgeEnabled);
+    }
+    if (this.app.txtQuickBridge) {
+      this.app.txtQuickBridge.textContent = this.isMcpBridgeEnabled ? this.app.t('bridgeQuickOn') : this.app.t('bridgeQuickOff');
+    }
   }
 
   async refreshMcpBridgeStatus() {

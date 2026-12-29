@@ -183,3 +183,27 @@ test('bridge requires a decision, sends the approved fixture once and closes on 
   assert.equal((await locked).ok(), true);
   assert.equal(fs.existsSync(bridgeFile), false);
 });
+
+test('master-detail inspector reveals secrets, navigates with arrows, toggles quick bridge pill, and clears on lock', async t => {
+  const { page, bridgeFile } = await setup(t);
+  await login(page);
+  await page.waitForSelector('#itemDetailPane .detail-header h3');
+  assert.equal(await page.textContent('#itemDetailPane .detail-header h3'), 'Example login');
+
+  // Password is masked by default and reveals on toggle
+  assert.doesNotMatch(await page.textContent('#itemDetailPane'), /Sample password 123!/);
+  assert.doesNotMatch(await page.textContent('#itemDetailPane'), /\bnull\b/);
+  await page.click('#itemDetailPane .detail-reveal-btn');
+  assert.match(await page.textContent('#itemDetailPane'), /Sample password 123!/);
+
+  // Quick bridge pill in header toggles the bridge in one click
+  await page.click('#btnQuickBridge');
+  await page.waitForSelector('#btnQuickBridge.is-active');
+  assert.equal(fs.existsSync(bridgeFile), true);
+
+  // Locking clears the detail inspector and disables the bridge
+  await page.click('#btnLockVault');
+  await page.waitForSelector('#unlockPassword');
+  assert.equal(await page.locator('#itemDetailPane > *').count(), 0);
+  assert.equal(fs.existsSync(bridgeFile), false);
+});

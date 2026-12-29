@@ -250,7 +250,19 @@ export const I18N = {
     tmCleared: 'Zaman makinesi geçmişi temizlendi.',
     tmLoadFailed: 'Sürüm geçmişi yüklenemedi.',
     passLength: 'Parola Uzunluğu',
-    chars: 'Karakter'
+    chars: 'Karakter',
+    bridgeQuickOn: 'Köprü: Açık',
+    bridgeQuickOff: 'Köprü: Kapalı',
+    detailEmptyTitle: 'Bir kayıt seçin',
+    detailEmptyDesc: 'Detayları, tek tıkla kopyalama alanlarını ve 2FA kodlarını görmek için soldan bir öğe seçin.',
+    detailReveal: 'Göster',
+    detailHide: 'Gizle',
+    detailNotes: 'Notlar',
+    detailUpdated: 'Güncelleme',
+    detailBridgeExposed: 'Köprüye Açık',
+    sshNoPassphraseAlert: 'SSH özel anahtarı parola (passphrase) olmadan saklanıyor',
+    autoLockTitle: '⏱️ Otomatik Kilitleme',
+    autoLockDesc: 'Belirtilen süre boyunca işlem yapılmazsa kasa ve köprü otomatik kilitlenir.'
   },
   en: {
     appTitle: 'vynk — Local Password & Secrets Manager',
@@ -500,6 +512,18 @@ export const I18N = {
     tmCleared: 'Time machine history cleared.',
     tmLoadFailed: 'Could not load version history.',
     passLength: 'Password Length',
-    chars: 'Characters'
+    chars: 'Characters',
+    bridgeQuickOn: 'Bridge: On',
+    bridgeQuickOff: 'Bridge: Off',
+    detailEmptyTitle: 'Select an item',
+    detailEmptyDesc: 'Pick a record on the left to inspect fields, copy secrets, or view live 2FA codes.',
+    detailReveal: 'Reveal',
+    detailHide: 'Hide',
+    detailNotes: 'Notes',
+    detailUpdated: 'Updated',
+    detailBridgeExposed: 'Bridge Exposed',
+    sshNoPassphraseAlert: 'SSH private key is stored without a passphrase',
+    autoLockTitle: '⏱️ Auto-Lock',
+    autoLockDesc: 'Automatically locks the vault and bridge after inactivity.'
   }
 };

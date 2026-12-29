@@ -16,6 +16,7 @@
     "cli": "node vynk.js",
     "mcp": "node mcp-server.js",
     "test": "node --test",
+    "test:coverage": "node --test --experimental-test-coverage",
     "package:windows": "powershell.exe -NoProfile -File scripts/package-windows.ps1",
     "test:portable": "node --test e2e/portable.cjs",
     "test:e2e": "node --test e2e/browser.cjs"

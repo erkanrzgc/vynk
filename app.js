@@ -109,6 +109,9 @@ class VynkApp {
     this.themeIconDark = document.getElementById('themeIconDark');
     this.themeIconLight = document.getElementById('themeIconLight');
     this.autoLockSelect = document.getElementById('autoLockSelect');
+    this.btnQuickBridge = document.getElementById('btnQuickBridge');
+    this.quickBridgeDot = document.getElementById('quickBridgeDot');
+    this.txtQuickBridge = document.getElementById('txtQuickBridge');
     this.btnOpenAddModal = document.getElementById('btnOpenAddModal');
     this.btnLockVault = document.getElementById('btnLockVault');
     this.navItems = document.querySelectorAll('.nav-item');
@@ -119,6 +122,7 @@ class VynkApp {
     this.viewGenerator = document.getElementById('viewGenerator');
     this.viewSettings = document.getElementById('viewSettings');
     this.itemsGrid = document.getElementById('itemsGrid');
+    this.itemDetailPane = document.getElementById('itemDetailPane');
     this.viewCategoryTitle = document.getElementById('viewCategoryTitle');
     this.viewCategoryDesc = document.getElementById('viewCategoryDesc');
 
@@ -475,6 +479,15 @@ class VynkApp {
           this.editor.closeModal();
         }
       }
+      // ArrowDown / ArrowUp -> Navigate Master-Detail list when not typing in an input
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && this.vaultKey && this.currentView === 'vault') {
+        const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+        const modalOpen = this.itemModal && this.itemModal.classList.contains('active');
+        if (!modalOpen && !this.palette.isPaletteOpen() && !['input', 'textarea', 'select'].includes(tag)) {
+          e.preventDefault();
+          this.list.moveSelection(e.key === 'ArrowDown' ? 1 : -1);
+        }
+      }
     });
 
     if (this.btnOpenPalette) {
@@ -619,6 +632,9 @@ class VynkApp {
     this.btnWipeVault.addEventListener('click', () => this.settings.handleWipeVault());
     if (this.btnToggleMcpBridge) {
       this.btnToggleMcpBridge.addEventListener('click', () => this.bridge.handleToggleMcpBridge());
+    }
+    if (this.btnQuickBridge) {
+      this.btnQuickBridge.addEventListener('click', () => this.bridge.handleToggleMcpBridge());
     }
     if (this.btnBridgeApprovalApprove) {
       this.btnBridgeApprovalApprove.addEventListener('click', () => this.bridge.decideBridgeApproval('approve'));
@@ -1008,7 +1024,10 @@ class VynkApp {
     this.palette.closePalette();
     this.editor.closeModal();
     this.settings.resetOptions.open = false;
+    this.list.selectedItemId = null;
+    this.list.lastFilteredIds = [];
     this.itemsGrid.replaceChildren();
+    if (this.itemDetailPane) this.itemDetailPane.replaceChildren();
     this.auditIssuesList.replaceChildren();
     if (this.timeMachineList) this.timeMachineList.replaceChildren();
     if (this.tagPillsContainer) this.tagPillsContainer.replaceChildren();
@@ -1246,6 +1265,8 @@ class VynkApp {
       txtBridgeApprovalNote: 'bridgeApprovalNote',
       btnBridgeApprovalApprove: 'bridgeApprovalApproveBtn',
       btnBridgeApprovalDeny: 'bridgeApprovalDenyBtn',
+      txtAutoLockTitle: 'autoLockTitle',
+      txtAutoLockDesc: 'autoLockDesc',
       txtPassLength: 'passLength'
     };
 

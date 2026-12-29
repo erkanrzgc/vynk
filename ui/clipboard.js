@@ -50,7 +50,10 @@ export class ClipboardManager {
   // Clears the clipboard only if it still holds our secret. Without read permission we
   // cannot check (and must not prompt), so we clear unconditionally.
   async clearClipboardIfOurs() {
-    this.clipboardClearTimeout = null;
+    if (this.clipboardClearTimeout) {
+      clearTimeout(this.clipboardClearTimeout);
+      this.clipboardClearTimeout = null;
+    }
     const expectedHash = this.pendingClipboardHash;
     if (expectedHash === null) return;
 
