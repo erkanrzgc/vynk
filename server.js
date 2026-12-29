@@ -55,6 +55,7 @@ const BRIDGE_APPROVAL_ACTION_RE = /^\/api\/bridge\/approvals\/([a-f0-9]{16,64})\
 // The portable build and HTTP server share this explicit public file list.
 const STATIC_FILES = new Map(require('./web-files.json').map(file => ['/' + file, file]));
 STATIC_FILES.set('/', 'index.html');
+STATIC_FILES.set('/favicon.ico', 'assets/favicon.ico');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -62,7 +63,9 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.woff2': 'font/woff2',
   '.webp': 'image/webp',
-  '.svg': 'image/svg+xml; charset=utf-8'
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon'
 };
 
 const SECURITY_HEADERS = {
