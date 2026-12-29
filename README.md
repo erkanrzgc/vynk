@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/vynk-icon.svg" alt="Vynk" width="76" height="76">
+
 # Vynk
 
 **A local-first password and developer secrets manager** — keep logins, TOTP seeds, recovery codes, SSH and `age` keys, and project `.env` variables in one encrypted vault.

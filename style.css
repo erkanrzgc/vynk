@@ -1069,24 +1069,40 @@ code {
 
 .app-brand {
   display: inline-flex;
-  align-items: center;
-  gap: 9px;
+  align-items: flex-start;
   color: var(--text-main);
   text-decoration: none;
 }
 
-.hero-nav-left {
+.brand-lockup {
   display: inline-flex;
+  align-items: flex-start;
+  line-height: 1;
+  user-select: none;
+}
+
+.hero-nav-left {
+  flex: 1;
+  display: flex;
   align-items: center;
-  gap: 9px;
 }
 
 .brand-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
+  width: 27px;
+  height: 27px;
+  display: block;
   flex-shrink: 0;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.brand-sup,
+.hero-brand .brand-sup,
+.app-brand .wordmark.brand-sup {
+  font-size: 12.5px;
+  font-weight: 680;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  margin-left: -3px;
+  transform: translateY(-2px);
 }
 
 .app-brand .wordmark {
