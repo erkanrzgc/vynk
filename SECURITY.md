@@ -15,7 +15,7 @@ The bridge starts disabled. While enabled, clients with the bridge token can rea
 
 Only shared environment records are eligible for value requests. The unlocked browser displays the record and keys and supplies the values on approval. The prompt does not establish the identity of the requesting process or the destination of its output. Decline unexpected requests. Locking attempts to cancel pending requests and remove the bridge token. Previously delivered values remain available to their recipients.
 
-The MCP tools omit secret fields from their normal results. An agent with access to the working directory or terminal can still read an injected file or process output. The parity tool currently requests the record values even though it reports only variable names.
+The MCP tools omit secret fields from their normal results. An agent with access to the working directory or terminal can still read an injected file or process output. The parity tool compares variable names from bridge metadata without requesting secret values.
 
 ## Independent review checklist
 

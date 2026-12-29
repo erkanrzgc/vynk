@@ -414,6 +414,17 @@ class VynkApp {
       if (e.key === this.STORAGE_KEY && this.vaultKey) this.lockVault();
     });
 
+    // Best-effort bridge lock when the window/tab closes so bridge.token is not left behind
+    window.addEventListener('pagehide', () => {
+      if (this.bridge && this.bridge.isMcpBridgeEnabled) {
+        fetch('/api/bridge/lock', {
+          method: 'POST',
+          headers: this.apiHeaders(),
+          keepalive: true
+        }).catch(() => {});
+      }
+    });
+
     // Browsers refuse clipboard writes while the window is unfocused; retry a pending clear on focus
     window.addEventListener('focus', () => {
       if (this.clipboard.pendingClipboardHash !== null && this.clipboard.clipboardClearTimeout === null) {

@@ -63,16 +63,24 @@ function assertDotEnvOverwriteAllowed(outPath, overwrite = false) {
   }
 }
 
+function isSymlink(filePath) {
+  try {
+    return fs.lstatSync(filePath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 // Contents are written after the file is locked down so plaintext is never exposed under inherited ACLs.
 function writeDotEnvFile(outPath, content, { overwrite = false } = {}) {
   const allowOverwrite = overwrite === true;
+  if (isSymlink(outPath)) {
+    throw new Error(`Refusing to overwrite symbolic link: ${outPath}`);
+  }
   assertDotEnvOverwriteAllowed(outPath, allowOverwrite);
   const existedBefore = fs.existsSync(outPath);
 
   if (allowOverwrite && existedBefore) {
-    if (fs.lstatSync(outPath).isSymbolicLink()) {
-      throw new Error(`Refusing to overwrite symbolic link: ${outPath}`);
-    }
     restrictFilePermissions(outPath);
   }
 
@@ -94,6 +102,7 @@ function writeDotEnvFile(outPath, content, { overwrite = false } = {}) {
 }
 
 module.exports = {
+  windowsSystem32Exe,
   restrictFilePermissions,
   assertDotEnvOverwriteAllowed,
   writeDotEnvFile

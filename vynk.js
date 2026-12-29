@@ -21,7 +21,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const { callBridge, readBridgeCredentials, validateDotEnvTarget, isDotEnvGitignored } = require('./mcp-server.js');
 const { serializeDotEnv } = require('./infra-utils.js');
 const { foldText } = require('./vault-utils.js');
-const { assertDotEnvOverwriteAllowed, writeDotEnvFile } = require('./node-security.js');
+const { assertDotEnvOverwriteAllowed, writeDotEnvFile, windowsSystem32Exe } = require('./node-security.js');
 
 const DEFAULT_BRIDGE_FILE = process.env.VYNK_BRIDGE_FILE || path.join(__dirname, 'data', 'bridge.token');
 const DEFAULT_PID_FILE = path.join(__dirname, 'data', 'server.pid');
@@ -65,7 +65,7 @@ function readServerPid(pidFile = DEFAULT_PID_FILE) {
 function findListeningPidOnPort(port = DEFAULT_PORT) {
   if (process.platform !== 'win32') return null;
   try {
-    const out = execFileSync('netstat.exe', ['-ano', '-p', 'tcp'], { encoding: 'utf8', windowsHide: true });
+    const out = execFileSync(windowsSystem32Exe('netstat.exe'), ['-ano', '-p', 'tcp'], { encoding: 'utf8', windowsHide: true });
     for (const line of out.split(/\r?\n/)) {
       const m = line.trim().match(/^TCP\s+127\.0\.0\.1:(\d+)\s+\S+\s+LISTENING\s+(\d+)$/i);
       if (m && Number(m[1]) === port) return Number(m[2]);

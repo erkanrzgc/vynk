@@ -232,6 +232,26 @@ test('API stores only known vault fields (no smuggled keys such as exists:false)
   await request({ method: 'POST', urlPath: '/api/vault/wipe', headers: apiHeaders() });
 });
 
+test('rejects foreign Origin and cross-site Sec-Fetch-Site headers on API routes', async () => {
+  const foreignOrigin = await request({
+    urlPath: '/api/vault',
+    headers: apiHeaders({ Origin: 'https://evil.example' })
+  });
+  assert.equal(foreignOrigin.status, 403);
+
+  const crossSite = await request({
+    urlPath: '/api/vault',
+    headers: apiHeaders({ 'Sec-Fetch-Site': 'cross-site' })
+  });
+  assert.equal(crossSite.status, 403);
+
+  const sameOrigin = await request({
+    urlPath: '/api/vault',
+    headers: apiHeaders({ Origin: `http://127.0.0.1:${port}`, 'Sec-Fetch-Site': 'same-origin' })
+  });
+  assert.equal(sameOrigin.status, 200);
+});
+
 test('unknown API routes and methods return 404/405', async () => {
   const unknown = await request({ urlPath: '/api/nope', headers: apiHeaders() });
   assert.equal(unknown.status, 404);

@@ -6,8 +6,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
+const { EventEmitter } = require('node:events');
 const { createServer } = require('../server.js');
-const { createMcpDispatcher } = require('../mcp-server.js');
+const { createMcpDispatcher, attachStdioTransport } = require('../mcp-server.js');
 const { runCli } = require('../vynk.js');
 const VaultUtils = require('../vault-utils.js');
 
@@ -561,28 +562,22 @@ test('unapproved value requests expire after the short approval window', async (
   }
 });
 
-test('vynk_inject_dotenv and vynk_check_env_parity require approval, refuse silent overwrite, and reject .env.example', async () => {
+test('vynk_check_env_parity uses metadata only (no approval), while vynk_inject_dotenv requires approval, refuses silent overwrite, and rejects .env.example', async () => {
   const projDir = path.join(tmpDir, 'my-project');
   fs.mkdirSync(projDir);
   fs.writeFileSync(path.join(projDir, '.gitignore'), 'node_modules/\n.env*\n', 'utf8');
   const examplePath = path.join(projDir, '.env.example');
   fs.writeFileSync(examplePath, 'PING_TOKEN=\nMISSING_VAR=\n', 'utf8');
 
-  // Parity check requires approval and shows record + variable names in the prompt
-  const parityPromise = mcp.handleJsonRpc({
+  // Parity check compares variable names from bridge metadata without requesting secret values or creating an approval
+  const parityResp = await mcp.handleJsonRpc({
     jsonrpc: '2.0',
     id: 30,
     method: 'tools/call',
     params: { name: 'vynk_check_env_parity', arguments: { item: 'nabiz', templatePath: examplePath } }
   });
-  const parityApproval = await waitForPendingApproval();
-  assert.equal(parityApproval.recordTitle, 'Heartbeat Worker');
-  assert.deepEqual(parityApproval.keys, ['PING_TOKEN', 'TELEGRAM_TOKEN']);
-  assert.equal(
-    (await decideApproval(parityApproval.id, 'approve', envVarsFromVault(SAMPLE_ITEMS, parityApproval.recordId, parityApproval.keys))).status,
-    200
-  );
-  const parityResp = await parityPromise;
+  assert.equal(parityResp.result.isError, false);
+  assert.equal((await serverApi('GET', '/api/bridge/approvals')).json.approvals.length, 0);
   const parityText = parityResp.result.content[0].text;
   for (const secret of ALL_SECRETS) assert.ok(!parityText.includes(secret));
   const parity = JSON.parse(parityText);
@@ -739,6 +734,83 @@ test('README documents the approval gate and the real limits of the zero-leak cl
   assert.match(readme, /limits|sınır|not a guarantee|garanti değil/i);
   assert.match(readme, /ACL/);
   assert.match(readme, /overwrite/i);
+});
+
+test('disconnecting a waiting bridge client cancels its pending approval immediately', async () => {
+  const isolated = await startIsolatedBridge(SAMPLE_ITEMS, { approvalTtlMs: 30000 });
+  try {
+    const creds = JSON.parse(fs.readFileSync(isolated.file, 'utf8'));
+    const body = JSON.stringify({ idOrTitle: 'nabiz' });
+    const req = http.request({
+      host: '127.0.0.1',
+      port: isolated.port,
+      method: 'POST',
+      path: '/api/bridge/client/env',
+      headers: {
+        Host: `127.0.0.1:${isolated.port}`,
+        'X-Vynk-Bridge-Token': creds.token,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body)
+      }
+    });
+    req.on('error', () => {});
+    req.write(body);
+    req.end();
+
+    const approval = await waitForIsolatedApproval(isolated);
+    assert.equal(approval.recordId, 'env-1');
+
+    req.destroy();
+    const deadline = Date.now() + 2000;
+    let remaining = 1;
+    while (Date.now() < deadline) {
+      remaining = (await isolated.api('GET', '/api/bridge/approvals')).json.approvals.length;
+      if (remaining === 0) break;
+      await sleep(15);
+    }
+    assert.equal(remaining, 0, 'pending approval must be removed as soon as the client disconnects');
+  } finally {
+    await isolated.stop();
+  }
+});
+
+test('MCP stdio transport serializes concurrent chunks and rejects oversized frames', async () => {
+  const input = new EventEmitter();
+  const outputs = [];
+  const output = { write: chunk => outputs.push(String(chunk)) };
+  const fakeDispatcher = {
+    async handleJsonRpc(msg) {
+      await sleep(msg.id === 1 ? 30 : 5);
+      return { jsonrpc: '2.0', id: msg.id, result: { echo: msg.id } };
+    }
+  };
+
+  const transport = attachStdioTransport(fakeDispatcher, { input, output, maxMessageBytes: 256 });
+  try {
+    const frame = obj => {
+      const json = JSON.stringify(obj);
+      return `Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n${json}`;
+    };
+    const m1 = frame({ jsonrpc: '2.0', id: 1, method: 'ping' });
+    const m2 = frame({ jsonrpc: '2.0', id: 2, method: 'ping' });
+    // Deliver split and back-to-back chunks while the first async handler is still running
+    input.emit('data', Buffer.from(m1.slice(0, 12)));
+    input.emit('data', Buffer.from(m1.slice(12) + m2.slice(0, 10)));
+    input.emit('data', Buffer.from(m2.slice(10)));
+
+    await sleep(90);
+    assert.equal(outputs.length, 2);
+    assert.match(outputs[0], /"id":1/);
+    assert.match(outputs[1], /"id":2/);
+
+    // Oversized Content-Length frame must be rejected cleanly with -32600
+    input.emit('data', Buffer.from('Content-Length: 999999\r\n\r\n{}'));
+    await sleep(20);
+    assert.equal(outputs.length, 3);
+    assert.match(outputs[2], /"code":-32600/);
+  } finally {
+    transport.detach();
+  }
 });
 
 test('locking the bridge cancels pending approvals, deletes bridge.token and immediately cuts off MCP & CLI access', async () => {

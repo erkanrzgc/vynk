@@ -19,6 +19,8 @@ class CryptoEngine {
   constructor() {
     this.PBKDF2_ITERATIONS = 600000;
     this.LEGACY_PBKDF2_ITERATIONS = 250000;
+    this.MIN_PBKDF2_ITERATIONS = 100000;
+    this.MAX_PBKDF2_ITERATIONS = 2000000;
     this.SALT_BYTE_LENGTH = 16;
     this.IV_BYTE_LENGTH = 12;
     this.VAULT_KEY_BYTE_LENGTH = 32;
@@ -69,9 +71,28 @@ class CryptoEngine {
     return { name: 'PBKDF2', hash: 'SHA-256', iterations: this.PBKDF2_ITERATIONS };
   }
 
-  // Payloads written before the kdf field existed used the legacy iteration count
+  // Payloads written before the kdf field existed used the legacy iteration count.
+  // Reject malformed, overly weak, or DoS-sized iteration counts before invoking WebCrypto.
   iterationsOf(vaultPayload) {
-    return (vaultPayload.kdf && vaultPayload.kdf.iterations) || this.LEGACY_PBKDF2_ITERATIONS;
+    if (!vaultPayload || !vaultPayload.kdf) {
+      return this.LEGACY_PBKDF2_ITERATIONS;
+    }
+    const { name, hash, iterations } = vaultPayload.kdf;
+    if (name !== undefined && name !== 'PBKDF2') {
+      throw new Error('INVALID_KDF');
+    }
+    if (hash !== undefined && hash !== 'SHA-256') {
+      throw new Error('INVALID_KDF');
+    }
+    if (
+      typeof iterations !== 'number' ||
+      !Number.isSafeInteger(iterations) ||
+      iterations < this.MIN_PBKDF2_ITERATIONS ||
+      iterations > this.MAX_PBKDF2_ITERATIONS
+    ) {
+      throw new Error('INVALID_KDF');
+    }
+    return iterations;
   }
 
   // Derive Key Encryption Key (KEK) from Master Password and Salt

@@ -29,6 +29,8 @@ const SUPPORTED_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 const BRIDGE_TIMEOUT_MS = 5000;
 // Value requests wait for a human approval in the Vynk UI (default approval TTL is 60s)
 const BRIDGE_ENV_TIMEOUT_MS = 75000;
+const MAX_STDIO_MESSAGE_BYTES = 4 * 1024 * 1024;
+const MAX_STDIO_HEADER_BYTES = 8 * 1024;
 
 function readBridgeCredentials(bridgeFile = DEFAULT_BRIDGE_FILE) {
   if (!fs.existsSync(bridgeFile)) return null;
@@ -172,7 +174,7 @@ const TOOLS = [
   },
   {
     name: 'vynk_check_env_parity',
-    description: 'Compare variable names in a local .env.example template against a Vynk .env record after single-use approval in the Vynk UI, returning variable names only.',
+    description: 'Compare variable names in a local .env.example template against a Vynk .env record using metadata only (no secret values are ever requested or returned).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -257,21 +259,38 @@ function createMcpDispatcher({ bridgeFile = DEFAULT_BRIDGE_FILE } = {}) {
     }
 
     if (name === 'vynk_check_env_parity') {
-      if (typeof args.templatePath !== 'string' || !path.isAbsolute(args.templatePath) || !fs.existsSync(args.templatePath)) {
+      if (typeof args.templatePath !== 'string' || !path.isAbsolute(args.templatePath) || !fs.existsSync(args.templatePath) || !fs.statSync(args.templatePath).isFile()) {
         throw new Error('templatePath must be an existing absolute file path');
+      }
+      if (typeof args.item !== 'string' || !args.item.trim()) {
+        throw new Error('item must be a record ID or exact title/app name');
       }
       const templateEntries = parseDotEnv(fs.readFileSync(args.templatePath, 'utf8'));
       const templateKeys = new Set(templateEntries.map(e => e.key));
 
-      const envRec = await callBridge(bridgeFile, {
-        method: 'POST',
-        apiPath: '/api/bridge/client/env',
-        body: { idOrTitle: args.item }
-      });
-      const vaultKeys = new Set(envRec.envVars.map(e => e.key));
+      // Parity compares variable names only, so read from metadata without requesting secret values.
+      const { items } = await callBridge(bridgeFile, { apiPath: '/api/bridge/client/metadata' });
+      const needle = args.item.trim();
+      const folded = foldText(needle);
+      const matches = (items || []).filter(i =>
+        i && i.type === 'env' && (
+          i.id === needle ||
+          (i.title && foldText(i.title) === folded) ||
+          (i.projectApp && foldText(i.projectApp) === folded)
+        )
+      );
+      if (matches.length === 0) {
+        throw new Error(`No matching .env record found: ${needle}`);
+      }
+      if (matches.length > 1) {
+        const list = matches.map(m => `${m.title} (${m.id})`).join(', ');
+        throw new Error(`Multiple matching .env records found: ${list}. Specify the exact record ID.`);
+      }
+      const envMeta = matches[0];
+      const vaultKeys = new Set(Array.isArray(envMeta.envKeys) ? envMeta.envKeys : []);
 
       return {
-        recordTitle: envRec.title,
+        recordTitle: envMeta.title,
         matched: [...templateKeys].filter(k => vaultKeys.has(k)),
         missingInVault: [...templateKeys].filter(k => !vaultKeys.has(k)),
         extraInVault: [...vaultKeys].filter(k => !templateKeys.has(k))
@@ -354,68 +373,140 @@ function createMcpDispatcher({ bridgeFile = DEFAULT_BRIDGE_FILE } = {}) {
   return { handleJsonRpc, callTool };
 }
 
-module.exports = {
-  TOOLS,
-  readBridgeCredentials,
-  callBridge,
-  validateDotEnvTarget,
-  isDotEnvGitignored,
-  createMcpDispatcher
-};
-
-if (require.main === module) {
-  const dispatcher = createMcpDispatcher();
+function attachStdioTransport(dispatcher, {
+  input = process.stdin,
+  output = process.stdout,
+  errorOutput = process.stderr,
+  maxMessageBytes = MAX_STDIO_MESSAGE_BYTES
+} = {}) {
   let buffer = Buffer.alloc(0);
   let useContentLength = false;
+  let draining = false;
+  let pendingData = false;
+  let discardingUntilNewline = false;
 
   function writeReply(reply) {
     if (!reply) return;
     const json = JSON.stringify(reply);
     if (useContentLength) {
       const len = Buffer.byteLength(json, 'utf8');
-      process.stdout.write(`Content-Length: ${len}\r\n\r\n${json}`);
+      output.write(`Content-Length: ${len}\r\n\r\n${json}`);
     } else {
-      process.stdout.write(`${json}\n`);
+      output.write(`${json}\n`);
     }
   }
 
-  async function processChunk() {
-    for (;;) {
-      const asAscii = buffer.subarray(0, Math.min(buffer.length, 32)).toString('ascii');
-      if (/^Content-Length:/i.test(asAscii)) {
-        useContentLength = true;
-        const headerEnd = buffer.indexOf('\r\n\r\n');
-        if (headerEnd === -1) return;
-        const headerText = buffer.subarray(0, headerEnd).toString('ascii');
-        const m = /Content-Length:\s*(\d+)/i.exec(headerText);
-        if (!m) { buffer = Buffer.alloc(0); return; }
-        const bodyLen = Number(m[1]);
-        const frameEnd = headerEnd + 4 + bodyLen;
-        if (buffer.length < frameEnd) return;
-        const bodyStr = buffer.subarray(headerEnd + 4, frameEnd).toString('utf8');
-        buffer = buffer.subarray(frameEnd);
-        try {
-          writeReply(await dispatcher.handleJsonRpc(JSON.parse(bodyStr)));
-        } catch {
-          writeReply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+  // Serialized drain loop prevents concurrent chunks from corrupting shared buffer state.
+  async function drain() {
+    if (draining) {
+      pendingData = true;
+      return;
+    }
+    draining = true;
+    try {
+      do {
+        pendingData = false;
+        while (buffer.length > 0) {
+          if (discardingUntilNewline) {
+            const nl = buffer.indexOf(0x0a);
+            if (nl === -1) {
+              buffer = Buffer.alloc(0);
+              break;
+            }
+            buffer = buffer.subarray(nl + 1);
+            discardingUntilNewline = false;
+            continue;
+          }
+
+          const head = buffer.subarray(0, Math.min(buffer.length, 32)).toString('ascii');
+          if (/^Content-Length:/i.test(head)) {
+            useContentLength = true;
+            const headerEnd = buffer.indexOf('\r\n\r\n');
+            if (headerEnd === -1) {
+              if (buffer.length > MAX_STDIO_HEADER_BYTES) {
+                buffer = Buffer.alloc(0);
+                writeReply({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } });
+              }
+              break;
+            }
+            const headerText = buffer.subarray(0, headerEnd).toString('ascii');
+            const m = /Content-Length:\s*(\d+)/i.exec(headerText);
+            if (!m) {
+              buffer = buffer.subarray(headerEnd + 4);
+              writeReply({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Content-Length header' } });
+              continue;
+            }
+            const bodyLen = Number(m[1]);
+            if (!Number.isSafeInteger(bodyLen) || bodyLen < 0 || bodyLen > maxMessageBytes) {
+              buffer = Buffer.alloc(0);
+              writeReply({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds size limit' } });
+              break;
+            }
+            const frameEnd = headerEnd + 4 + bodyLen;
+            if (buffer.length < frameEnd) break;
+            const bodyStr = buffer.subarray(headerEnd + 4, frameEnd).toString('utf8');
+            buffer = buffer.subarray(frameEnd);
+            try {
+              writeReply(await dispatcher.handleJsonRpc(JSON.parse(bodyStr)));
+            } catch {
+              writeReply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+            }
+          } else {
+            const nlIdx = buffer.indexOf(0x0a);
+            if (nlIdx === -1) {
+              if (buffer.length > maxMessageBytes) {
+                buffer = Buffer.alloc(0);
+                discardingUntilNewline = true;
+                writeReply({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds size limit' } });
+              }
+              break;
+            }
+            if (nlIdx > maxMessageBytes) {
+              buffer = buffer.subarray(nlIdx + 1);
+              writeReply({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds size limit' } });
+              continue;
+            }
+            const line = buffer.subarray(0, nlIdx).toString('utf8').trim();
+            buffer = buffer.subarray(nlIdx + 1);
+            if (!line) continue;
+            try {
+              writeReply(await dispatcher.handleJsonRpc(JSON.parse(line)));
+            } catch {
+              writeReply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+            }
+          }
         }
-      } else {
-        const nlIdx = buffer.indexOf(0x0a);
-        if (nlIdx === -1) return;
-        const line = buffer.subarray(0, nlIdx).toString('utf8').trim();
-        buffer = buffer.subarray(nlIdx + 1);
-        if (!line) continue;
-        try {
-          writeReply(await dispatcher.handleJsonRpc(JSON.parse(line)));
-        } catch {
-          writeReply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
-        }
-      }
+      } while (pendingData);
+    } finally {
+      draining = false;
     }
   }
 
-  process.stdin.on('data', chunk => {
-    buffer = Buffer.concat([buffer, chunk]);
-    processChunk().catch(err => process.stderr.write(`vynk-mcp error: ${err.message}\n`));
-  });
+  const onData = chunk => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+    buffer = buffer.length ? Buffer.concat([buffer, buf]) : buf;
+    drain().catch(err => errorOutput.write(`vynk-mcp error: ${err.message}\n`));
+  };
+
+  input.on('data', onData);
+  return {
+    detach() {
+      input.off('data', onData);
+    }
+  };
+}
+
+module.exports = {
+  TOOLS,
+  MAX_STDIO_MESSAGE_BYTES,
+  readBridgeCredentials,
+  callBridge,
+  validateDotEnvTarget,
+  isDotEnvGitignored,
+  createMcpDispatcher,
+  attachStdioTransport
+};
+
+if (require.main === module) {
+  attachStdioTransport(createMcpDispatcher());
 }

@@ -99,6 +99,22 @@ function isAllowedHost(hostHeader, port) {
   return hostHeader === `localhost:${port}` || hostHeader === `127.0.0.1:${port}`;
 }
 
+function isAllowedOrigin(req, port) {
+  const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  return origin === `http://localhost:${port}` || origin === `http://127.0.0.1:${port}`;
+}
+
+function isSymlinkPath(filePath) {
+  try {
+    return fs.lstatSync(filePath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 function hasValidToken(req, token, headerName = TOKEN_HEADER) {
   if (!token) return false;
   const provided = Buffer.from(String(req.headers[headerName] || ''), 'utf8');
@@ -150,6 +166,9 @@ function createVaultStore(dbFile, { maxSnapshots = DEFAULT_MAX_SNAPSHOTS, snapsh
   fs.mkdirSync(path.dirname(dbFile), { recursive: true });
   const db = new DatabaseSync(dbFile);
   db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = FULL;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS vault_storage (
       key TEXT PRIMARY KEY,
       payload TEXT NOT NULL,
@@ -161,6 +180,8 @@ function createVaultStore(dbFile, { maxSnapshots = DEFAULT_MAX_SNAPSHOTS, snapsh
       saved_at TEXT NOT NULL
     );
   `);
+  // Best-effort permission tightening on the SQLite database file
+  try { restrictFilePermissions(dbFile); } catch { /* non-fatal on restricted/mocked envs */ }
 
   const selectStmt = db.prepare("SELECT payload FROM vault_storage WHERE key = 'current'");
   const upsertStmt = db.prepare(`
@@ -296,7 +317,7 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
 
   function cancelAllApprovals(status, message) {
     for (const approval of Array.from(pendingApprovals.values())) {
-      if (approval.timer) clearTimeout(approval.timer);
+      if (approval.cleanup) approval.cleanup();
       approval.reject(new HttpError(status, message));
     }
     pendingApprovals.clear();
@@ -355,6 +376,11 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
       token: bridgeToken,
       expiresAt: expiresAtIso
     });
+    // Refuse to follow an existing (or dangling) symbolic link when writing bridge.token.
+    if (isSymlinkPath(bridgeFile)) {
+      lock();
+      throw new HttpError(500, 'Köprü anahtar dosyası sembolik bağlantı olamaz.');
+    }
     // Tighten permissions/ACL before writing the token so it is never readable under inherited ACLs.
     // Fail closed: if the token cannot be locked down, delete it and keep the bridge disabled.
     let tokenFd = fs.openSync(bridgeFile, 'w', 0o600);
@@ -451,13 +477,16 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
     return toEnvRecord(match);
   }
 
-  function requestEnvAccess(query) {
+  function requestEnvAccess(query, { signal } = {}) {
     const match = resolveEnvRecord(query);
     if (match.bridgeExposed !== true) {
       throw new HttpError(403, `"${match.title || match.id}" kaydı köprüye açık değil. Vynk'te düzenleyip "Köprüye aç" seçeneğini işaretleyin.`);
     }
     if (pendingApprovals.size >= MAX_PENDING_BRIDGE_APPROVALS) {
       throw new HttpError(429, 'Çok fazla bekleyen köprü onayı var. Vynk ekranındaki istekleri yanıtlayın.');
+    }
+    if (signal && signal.aborted) {
+      return Promise.reject(new HttpError(499, 'İstemci bağlantıyı kapattı; onay isteği iptal edildi.'));
     }
 
     const id = crypto.randomBytes(16).toString('hex');
@@ -477,13 +506,37 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
         expiresAt: new Date(expiresAt).toISOString(),
         settled: false,
         timer: null,
-        resolve,
+        cleanup: null,
+        resolve: value => {
+          if (approval.settled) return;
+          approval.settled = true;
+          if (approval.cleanup) approval.cleanup();
+          resolve(value);
+        },
         reject: err => {
           if (approval.settled) return;
           approval.settled = true;
+          if (approval.cleanup) approval.cleanup();
           reject(err);
         }
       };
+
+      const onAbort = () => {
+        if (approval.settled) return;
+        pendingApprovals.delete(id);
+        approval.reject(new HttpError(499, 'İstemci bağlantıyı kapattı; onay isteği iptal edildi.'));
+      };
+
+      approval.cleanup = () => {
+        if (approval.timer) {
+          clearTimeout(approval.timer);
+          approval.timer = null;
+        }
+        if (signal) signal.removeEventListener('abort', onAbort);
+      };
+
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
       approval.timer = setTimeout(() => {
         if (approval.settled) return;
         pendingApprovals.delete(id);
@@ -605,9 +658,19 @@ async function handleBridgeClientApi(req, res, pathname, bridge) {
     if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
     if (!isJsonRequest(req)) throw new HttpError(415, 'JSON bekleniyor');
     const body = await readJsonBody(req);
-    // Parks the request in the Vynk UI approval queue and resolves single-use after approval.
-    const record = await bridge.requestEnvAccess(body.idOrTitle);
-    sendJson(res, 200, record);
+    // Cancel the pending UI approval immediately if the waiting client disconnects.
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.once('close', onClose);
+    try {
+      // Parks the request in the Vynk UI approval queue and resolves single-use after approval.
+      const record = await bridge.requestEnvAccess(body.idOrTitle, { signal: abortController.signal });
+      sendJson(res, 200, record);
+    } finally {
+      res.off('close', onClose);
+    }
     return;
   }
 
@@ -782,6 +845,12 @@ function createServer({ dbFile = DEFAULT_DB_FILE, bridgeFile, token, maxSnapshot
 
       const pathname = parsePathname(req.url, port);
 
+      if (pathname === '/api' || pathname.startsWith('/api/')) {
+        if (!isAllowedOrigin(req, port)) {
+          throw new HttpError(403, 'Erişim reddedildi');
+        }
+      }
+
       if (pathname.startsWith('/api/bridge/client/')) {
         await handleBridgeClientApi(req, res, pathname, bridge);
         return;
@@ -810,6 +879,10 @@ function createServer({ dbFile = DEFAULT_DB_FILE, bridgeFile, token, maxSnapshot
       sendJson(res, 500, { error: 'Beklenmeyen bir hata oluştu' });
     }
   });
+
+  server.headersTimeout = 15000;
+  server.keepAliveTimeout = 5000;
+  server.requestTimeout = 90000;
 
   server.on('close', () => {
     bridge.lock();
@@ -861,6 +934,7 @@ if (require.main === module) {
         JSON.stringify({ pid: process.pid, port: DEFAULT_PORT, startedAt: new Date().toISOString() }),
         { encoding: 'utf8', mode: 0o600 }
       );
+      try { restrictFilePermissions(DEFAULT_PID_FILE); } catch { /* non-fatal */ }
     } catch {
       // non-fatal
     }

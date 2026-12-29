@@ -161,6 +161,22 @@ test('legacy v2 vault (no kdf field, 250k) still opens and upgrades to 600k', as
   assert.deepEqual((await engine.unlockVault(saved, PASSWORD)).items, ITEMS);
 });
 
+test('unlockVault rejects weak, oversized, or unsupported KDF parameters', async () => {
+  const { payload } = await engine.createVault(PASSWORD, ITEMS);
+  for (const badKdf of [
+    { name: 'PBKDF2', hash: 'SHA-256', iterations: 1 },
+    { name: 'PBKDF2', hash: 'SHA-256', iterations: 100000000 },
+    { name: 'PBKDF2', hash: 'SHA-256', iterations: '600000' },
+    { name: 'PBKDF2', hash: 'SHA-1', iterations: 600000 },
+    { name: 'Argon2', hash: 'SHA-256', iterations: 600000 }
+  ]) {
+    await assert.rejects(
+      engine.unlockVault({ ...payload, kdf: badKdf }, PASSWORD),
+      FRIENDLY_ERROR
+    );
+  }
+});
+
 test('legacy v1 vault opens and migrates to the two-tier v2 format', async () => {
   const legacy = await buildLegacyV1Payload(PASSWORD, ITEMS);
   const unlocked = await engine.unlockVault(legacy, PASSWORD);
