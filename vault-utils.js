@@ -4,6 +4,15 @@
  */
 (function (root) {
   const ITEM_TYPES = ['login', 'card', 'note', 'api', 'ssh', 'env'];
+  const BRIDGE_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+  const BRIDGE_FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  const TYPE_BRIDGE_FIELDS = {
+    login: ['username', 'password', 'url', 'totp', 'notes'],
+    api: ['apiKey', 'apiSecret', 'notes'],
+    ssh: ['sshHost', 'sshPublicKey', 'sshPrivateKey', 'sshPassphrase', 'agePublicKey', 'ageSecretKey', 'notes'],
+    card: ['cardHolder', 'cardNumber', 'cardExpiry', 'cardCvv', 'notes'],
+    note: ['notes']
+  };
   const STRING_FIELDS = [
     'title', 'url', 'username', 'password', 'totp', 'cardHolder', 'cardNumber',
     'cardExpiry', 'cardCvv', 'apiKey', 'apiSecret',
@@ -365,6 +374,35 @@
   // Projects a vault item onto the local bridge surface: non-secret metadata and env
   // variable NAMES only. The server never receives env values before approval; the browser
   // supplies them only when the user clicks Approve.
+  function isValidBridgeId(id) {
+    return typeof id === 'string' && id.length > 0 && id.length <= 128 && BRIDGE_ID_RE.test(id);
+  }
+
+  function isValidBridgeField(name) {
+    return typeof name === 'string' && name.length > 0 && name.length <= 128 && BRIDGE_FIELD_RE.test(name);
+  }
+
+  function getItemBridgeFieldNames(item) {
+    if (!item || typeof item !== 'object') return [];
+    const type = ITEM_TYPES.includes(item.type) ? item.type : 'login';
+    if (type === 'env') {
+      const sourceVars = Array.isArray(item.envVars)
+        ? item.envVars.filter(e => e && typeof e.key === 'string' && e.key.length > 0)
+        : [];
+      if (sourceVars.length > 0) return sourceVars.map(e => e.key);
+      if (Array.isArray(item.envKeys)) return item.envKeys.filter(k => typeof k === 'string' && k.length > 0);
+      return [];
+    }
+    const allowed = TYPE_BRIDGE_FIELDS[type] || [];
+    const present = new Set(allowed.filter(field => typeof item[field] === 'string' && item[field].length > 0));
+    if (Array.isArray(item.fieldNames)) {
+      item.fieldNames.forEach(k => {
+        if (typeof k === 'string' && allowed.includes(k)) present.add(k);
+      });
+    }
+    return allowed.filter(field => present.has(field));
+  }
+
   function toBridgeSyncItem(item) {
     if (!item || typeof item !== 'object' || isTrashed(item)) return null;
     const type = ITEM_TYPES.includes(item.type) ? item.type : 'login';
@@ -374,7 +412,8 @@
     const envKeys = sourceVars.length > 0
       ? sourceVars.map(e => e.key)
       : (Array.isArray(item.envKeys) ? item.envKeys.filter(k => typeof k === 'string') : []);
-    const exposed = type === 'env' && item.bridgeExposed === true;
+    const fieldNames = getItemBridgeFieldNames(item);
+    const exposed = item.bridgeExposed === true;
 
     return {
       id: String(item.id || ''),
@@ -391,6 +430,7 @@
       kadranApp: String(item.kadranApp || ''),
       kadranServer: String(item.kadranServer || ''),
       envKeys,
+      fieldNames,
       envVars: [],
       bridgeExposed: exposed,
       // Preserve the boolean flags when an already-sanitized payload passes through a
@@ -405,6 +445,34 @@
   function buildBridgeSyncPayload(items) {
     if (!Array.isArray(items)) return [];
     return items.map(toBridgeSyncItem).filter(Boolean);
+  }
+
+  // Pulls requested field values from an open vault item upon user approval.
+  function buildBridgeApprovalFieldValues(item, fields) {
+    if (!item || isTrashed(item) || item.bridgeExposed !== true) return null;
+    if (!Array.isArray(fields) || fields.length === 0) return null;
+    const values = Object.create(null);
+    if (item.type === 'env') {
+      if (!Array.isArray(item.envVars)) return null;
+      const map = new Map();
+      for (const entry of item.envVars) {
+        if (!entry || typeof entry.key !== 'string' || typeof entry.value !== 'string') continue;
+        if (map.has(entry.key)) return null;
+        map.set(entry.key, entry.value);
+      }
+      for (const field of fields) {
+        if (!isValidBridgeField(field) || !map.has(field)) return null;
+        values[field] = map.get(field);
+      }
+      return values;
+    }
+    const allowed = TYPE_BRIDGE_FIELDS[item.type] || [];
+    for (const field of fields) {
+      if (!isValidBridgeField(field) || !allowed.includes(field)) return null;
+      if (typeof item[field] !== 'string' || item[field].length === 0) return null;
+      values[field] = item[field];
+    }
+    return values;
   }
 
   // Called in the browser when the user approves a pending bridge request: pulls the exact
@@ -434,10 +502,9 @@
   function buildBridgeApprovalView(approval, vaultItems) {
     if (!approval || typeof approval !== 'object') return null;
     const id = approval.id;
-    const recordId = approval.recordId;
+    const kind = approval.kind || 'env';
     const expiresAt = approval.expiresAt;
     if (typeof id !== 'string' || id.length === 0) return null;
-    if (typeof recordId !== 'string' || recordId.length === 0) return null;
     if (typeof expiresAt !== 'string' || !Number.isFinite(Date.parse(expiresAt))) return null;
     if (!Array.isArray(approval.keys) || approval.keys.length === 0) return null;
 
@@ -448,12 +515,46 @@
       seenRequested.add(key);
       requestedKeys.push(key);
     }
+
+    if (kind === 'create') {
+      const title = typeof approval.recordTitle === 'string' ? approval.recordTitle.trim() : '';
+      const recordType = ITEM_TYPES.includes(approval.recordType) ? approval.recordType : null;
+      if (!title || !recordType) return null;
+      return {
+        id,
+        kind: 'create',
+        recordId: '',
+        recordType,
+        keys: requestedKeys,
+        expiresAt,
+        recordTitle: title,
+        recordApp: String(approval.recordApp || ''),
+        recordServer: String(approval.recordServer || '')
+      };
+    }
+
+    const recordId = approval.recordId;
+    if (typeof recordId !== 'string' || recordId.length === 0) return null;
     if (!Array.isArray(vaultItems)) return null;
     const item = vaultItems.find(entry => entry && String(entry.id) === recordId);
-    if (!item) return null;
-    if (isTrashed(item)) return null;
-    if (item.type !== 'env' || item.bridgeExposed !== true) return null;
-    if (!Array.isArray(item.envVars)) return null;
+    if (!item || isTrashed(item) || item.bridgeExposed !== true) return null;
+
+    if (kind === 'fields') {
+      if (!buildBridgeApprovalFieldValues(item, requestedKeys)) return null;
+      return {
+        id,
+        kind: 'fields',
+        recordId: String(item.id),
+        recordType: item.type,
+        keys: requestedKeys,
+        expiresAt,
+        recordTitle: String(item.title || ''),
+        recordApp: String(item.kadranApp || ''),
+        recordServer: String(item.kadranServer || '')
+      };
+    }
+
+    if (item.type !== 'env' || !Array.isArray(item.envVars)) return null;
 
     const recordKeys = [];
     const seenRecord = new Set();
@@ -552,9 +653,15 @@
     rankItems,
     nextPasswordHistory,
     isTrashed,
+    BRIDGE_ID_RE,
+    BRIDGE_FIELD_RE,
+    isValidBridgeId,
+    isValidBridgeField,
+    getItemBridgeFieldNames,
     toBridgeSyncItem,
     buildBridgeSyncPayload,
     buildBridgeApprovalEnvVars,
+    buildBridgeApprovalFieldValues,
     buildBridgeApprovalView,
     selectBridgeApproval,
     purgeExpiredTrash,

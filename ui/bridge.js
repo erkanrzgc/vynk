@@ -155,7 +155,12 @@ export class BridgeController {
     const app = String(approval.recordApp || '');
     const server = String(approval.recordServer || '');
     if (this.app.bridgeApprovalRecord) {
-      if (app && server) {
+      if (approval.kind === 'create') {
+        this.app.bridgeApprovalRecord.textContent = this.app.tf('bridgeApprovalCreateLabel', {
+          title,
+          type: String(approval.recordType || 'login')
+        });
+      } else if (app && server) {
         this.app.bridgeApprovalRecord.textContent = this.app.tf('bridgeApprovalRecordMetaFull', { title, app, server });
       } else if (app) {
         this.app.bridgeApprovalRecord.textContent = this.app.tf('bridgeApprovalRecordMeta', { title, app });
@@ -189,6 +194,43 @@ export class BridgeController {
     if (this.app.btnBridgeApprovalApprove) this.app.btnBridgeApprovalApprove.disabled = true;
     if (this.app.btnBridgeApprovalDeny) this.app.btnBridgeApprovalDeny.disabled = true;
     try {
+      if (action === 'approve' && approval.kind === 'create') {
+        const res = await fetch(
+          `/api/bridge/approvals/${encodeURIComponent(approvalId)}/approve`,
+          { method: 'POST', headers: this.app.apiHeaders() }
+        );
+        if (!res.ok) {
+          this.app.showToast(this.app.t('bridgeApprovalExpiredToast'), 'info');
+          return;
+        }
+        const data = await res.json();
+        if (!data || !data.record || !this.app.vaultKey) {
+          this.app.showToast(this.app.t('bridgeApprovalExpiredToast'), 'info');
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        const rawUuid = (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function')
+          ? globalThis.crypto.randomUUID().replace(/-/g, '')
+          : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+        const newItem = {
+          ...data.record,
+          id: `vynk_${rawUuid}`,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        const saved = await this.app.commitItems([newItem, ...this.app.vaultItems], { forceSnapshot: true });
+        await fetch(`/api/bridge/approvals/${encodeURIComponent(approvalId)}/complete`, {
+          method: 'POST',
+          headers: this.app.apiHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(saved ? { id: newItem.id, title: newItem.title, type: newItem.type } : {})
+        }).catch(() => {});
+        this.app.showToast(
+          this.app.t(saved ? 'bridgeApprovalApprovedToast' : 'saveFailed'),
+          saved ? 'success' : 'error'
+        );
+        return;
+      }
+
       let body;
       if (action === 'approve') {
         // Re-validate against the open vault; then values are read from the local vault in
@@ -197,16 +239,29 @@ export class BridgeController {
         const record = view
           ? this.app.vaultItems.find(i => String(i.id) === String(view.recordId))
           : null;
-        const envVars = view ? VaultUtils.buildBridgeApprovalEnvVars(record, view.keys) : null;
-        if (!envVars) {
-          await fetch(`/api/bridge/approvals/${encodeURIComponent(approvalId)}/deny`, {
-            method: 'POST',
-            headers: this.app.apiHeaders()
-          }).catch(() => {});
-          this.app.showToast(this.app.t('bridgeApprovalExpiredToast'), 'info');
-          return;
+        if (view && view.kind === 'fields') {
+          const values = VaultUtils.buildBridgeApprovalFieldValues(record, view.keys);
+          if (!values) {
+            await fetch(`/api/bridge/approvals/${encodeURIComponent(approvalId)}/deny`, {
+              method: 'POST',
+              headers: this.app.apiHeaders()
+            }).catch(() => {});
+            this.app.showToast(this.app.t('bridgeApprovalExpiredToast'), 'info');
+            return;
+          }
+          body = JSON.stringify({ values });
+        } else {
+          const envVars = view ? VaultUtils.buildBridgeApprovalEnvVars(record, view.keys) : null;
+          if (!envVars) {
+            await fetch(`/api/bridge/approvals/${encodeURIComponent(approvalId)}/deny`, {
+              method: 'POST',
+              headers: this.app.apiHeaders()
+            }).catch(() => {});
+            this.app.showToast(this.app.t('bridgeApprovalExpiredToast'), 'info');
+            return;
+          }
+          body = JSON.stringify({ envVars });
         }
-        body = JSON.stringify({ envVars });
       }
       const res = await fetch(
         `/api/bridge/approvals/${encodeURIComponent(approvalId)}/${action === 'approve' ? 'approve' : 'deny'}`,

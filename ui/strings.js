@@ -262,7 +262,8 @@ export const I18N = {
     detailBridgeExposed: 'Köprüye Açık',
     sshNoPassphraseAlert: 'SSH özel anahtarı parola (passphrase) olmadan saklanıyor',
     autoLockTitle: '⏱️ Otomatik Kilitleme',
-    autoLockDesc: 'Belirtilen süre boyunca işlem yapılmazsa kasa ve köprü otomatik kilitlenir.'
+    autoLockDesc: 'Belirtilen süre boyunca işlem yapılmazsa kasa ve köprü otomatik kilitlenir.',
+    bridgeApprovalCreateLabel: 'Yeni kayıt ekle (isteyen doğrulanmadı): {title} ({type})'
   },
   en: {
     appTitle: 'vynk — Local Password & Secrets Manager',
@@ -524,6 +525,7 @@ export const I18N = {
     detailBridgeExposed: 'Bridge Exposed',
     sshNoPassphraseAlert: 'SSH private key is stored without a passphrase',
     autoLockTitle: '⏱️ Auto-Lock',
-    autoLockDesc: 'Automatically locks the vault and bridge after inactivity.'
+    autoLockDesc: 'Automatically locks the vault and bridge after inactivity.',
+    bridgeApprovalCreateLabel: 'Create new record (caller unverified): {title} ({type})'
   }
 };

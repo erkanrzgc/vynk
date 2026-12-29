@@ -18,7 +18,17 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { pipeline } = require('node:stream');
 const { DatabaseSync } = require('node:sqlite');
-const { isValidVaultPayload, pickVaultFields, isTrashed, foldText, buildBridgeSyncPayload } = require('./vault-utils.js');
+const {
+  isValidVaultPayload,
+  pickVaultFields,
+  isTrashed,
+  foldText,
+  buildBridgeSyncPayload,
+  isValidBridgeId,
+  isValidBridgeField,
+  getItemBridgeFieldNames,
+  normalizeImportedItem
+} = require('./vault-utils.js');
 const { restrictFilePermissions } = require('./node-security.js');
 
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
@@ -40,7 +50,7 @@ const DEFAULT_MAX_SNAPSHOTS = 50;
 // Rapid successive saves are coalesced into one snapshot unless the client forces one
 const DEFAULT_SNAPSHOT_INTERVAL_MS = 60 * 1000;
 const HISTORY_ENTRY_RE = /^\/api\/vault\/history\/(\d{1,12})$/;
-const BRIDGE_APPROVAL_ACTION_RE = /^\/api\/bridge\/approvals\/([a-f0-9]{16,64})\/(approve|deny)$/;
+const BRIDGE_APPROVAL_ACTION_RE = /^\/api\/bridge\/approvals\/([a-f0-9]{16,64})\/(approve|deny|complete)$/;
 
 // The portable build and HTTP server share this explicit public file list.
 const STATIC_FILES = new Map(require('./web-files.json').map(file => ['/' + file, file]));
@@ -75,10 +85,11 @@ const SECURITY_HEADERS = {
 };
 
 class HttpError extends Error {
-  constructor(status, message, details = null) {
+  constructor(status, message, details = null, code = null) {
     super(message);
     this.status = status;
     this.details = details;
+    this.code = code;
   }
 }
 
@@ -268,6 +279,9 @@ function toSafeMetadataItem(item) {
   const envKeys = Array.isArray(item.envKeys)
     ? item.envKeys.filter(k => typeof k === 'string')
     : envVars.filter(e => e && typeof e.key === 'string').map(e => e.key);
+  const fieldNames = Array.isArray(item.fieldNames)
+    ? item.fieldNames.filter(k => typeof k === 'string')
+    : envKeys;
   return {
     id: String(item.id || ''),
     type: String(item.type || 'login'),
@@ -283,6 +297,7 @@ function toSafeMetadataItem(item) {
     projectApp: String(item.kadranApp || ''),
     projectTarget: String(item.kadranServer || ''),
     envKeys,
+    fieldNames,
     bridgeExposed: Boolean(item.bridgeExposed),
     hasPassword: Boolean(item.hasPassword),
     hasTotp: Boolean(item.hasTotp),
@@ -413,10 +428,10 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
 
   function verifyClientRequest(req) {
     if (!bridgeToken || !activeItems) {
-      throw new HttpError(423, 'Vynk köprüsü kilitli. Vynk Ayarlar ekranından MCP & CLI Köprüsünü etkinleştirin.');
+      throw new HttpError(423, 'Vynk köprüsü kilitli. Vynk Ayarlar ekranından MCP & CLI Köprüsünü etkinleştirin.', null, 'BRIDGE_LOCKED');
     }
     if (!hasValidToken(req, bridgeToken, BRIDGE_TOKEN_HEADER)) {
-      throw new HttpError(401, 'Geçersiz köprü anahtarı');
+      throw new HttpError(401, 'Geçersiz köprü anahtarı', null, 'UNAUTHORIZED');
     }
   }
 
@@ -440,7 +455,7 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
     );
 
     if (matches.length === 0) {
-      throw new HttpError(404, `Eşleşen .env kaydı bulunamadı: ${needle}`);
+      throw new HttpError(404, `Eşleşen .env kaydı bulunamadı: ${needle}`, null, 'NOT_FOUND');
     }
     if (matches.length > 1) {
       const candidates = matches.map(i => ({
@@ -451,7 +466,8 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
       throw new HttpError(
         409,
         `Birden fazla eşleşen .env kaydı var: ${candidates.map(c => `${c.title} (${c.id})`).join(', ')}. Kayıt kimliğiyle belirtin.`,
-        { candidates }
+        { candidates },
+        'AMBIGUOUS'
       );
     }
     return matches[0];
@@ -477,31 +493,30 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
     return toEnvRecord(match);
   }
 
-  function requestEnvAccess(query, { signal } = {}) {
-    const match = resolveEnvRecord(query);
-    if (match.bridgeExposed !== true) {
-      throw new HttpError(403, `"${match.title || match.id}" kaydı köprüye açık değil. Vynk'te düzenleyip "Köprüye aç" seçeneğini işaretleyin.`);
-    }
+  function parkApproval(spec, { signal } = {}) {
     if (pendingApprovals.size >= MAX_PENDING_BRIDGE_APPROVALS) {
-      throw new HttpError(429, 'Çok fazla bekleyen köprü onayı var. Vynk ekranındaki istekleri yanıtlayın.');
+      throw new HttpError(429, 'Çok fazla bekleyen köprü onayı var. Vynk ekranındaki istekleri yanıtlayın.', null, 'TOO_MANY_APPROVALS');
     }
     if (signal && signal.aborted) {
-      return Promise.reject(new HttpError(499, 'İstemci bağlantıyı kapattı; onay isteği iptal edildi.'));
+      return Promise.reject(new HttpError(499, 'İstemci bağlantıyı kapattı; onay isteği iptal edildi.', null, 'CLIENT_ABORTED'));
     }
 
     const id = crypto.randomBytes(16).toString('hex');
     const now = Date.now();
     const expiresAt = now + effectiveApprovalTtlMs;
-    const keys = (Array.isArray(match.envKeys) ? match.envKeys : [])
-      .filter(key => typeof key === 'string');
 
     return new Promise((resolve, reject) => {
       const approval = {
         id,
-        recordId: String(match.id),
-        recordTitle: String(match.title || ''),
-        recordApp: String(match.kadranApp || ''),
-        keys,
+        kind: spec.kind || 'env',
+        recordId: String(spec.recordId || ''),
+        recordTitle: String(spec.recordTitle || ''),
+        recordType: String(spec.recordType || 'env'),
+        recordApp: String(spec.recordApp || ''),
+        recordServer: String(spec.recordServer || ''),
+        keys: Array.isArray(spec.keys) ? spec.keys.slice() : [],
+        pendingCreateRecord: spec.pendingCreateRecord || null,
+        committing: false,
         createdAt: new Date(now).toISOString(),
         expiresAt: new Date(expiresAt).toISOString(),
         settled: false,
@@ -524,7 +539,8 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
       const onAbort = () => {
         if (approval.settled) return;
         pendingApprovals.delete(id);
-        approval.reject(new HttpError(499, 'İstemci bağlantıyı kapattı; onay isteği iptal edildi.'));
+        approval.pendingCreateRecord = null;
+        approval.reject(new HttpError(499, 'İstemci bağlantıyı kapattı; onay isteği iptal edildi.', null, 'CLIENT_ABORTED'));
       };
 
       approval.cleanup = () => {
@@ -540,23 +556,149 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
       approval.timer = setTimeout(() => {
         if (approval.settled) return;
         pendingApprovals.delete(id);
-        approval.reject(new HttpError(408, 'Köprü değer isteğinin onay süresi doldu.'));
+        approval.pendingCreateRecord = null;
+        approval.reject(new HttpError(408, 'Köprü değer isteğinin onay süresi doldu.', null, 'APPROVAL_EXPIRED'));
       }, effectiveApprovalTtlMs);
       if (typeof approval.timer.unref === 'function') approval.timer.unref();
       pendingApprovals.set(id, approval);
     });
   }
 
+  function requestEnvAccess(query, { signal } = {}) {
+    const match = resolveEnvRecord(query);
+    if (match.bridgeExposed !== true) {
+      throw new HttpError(403, `"${match.title || match.id}" kaydı köprüye açık değil. Vynk'te düzenleyip "Köprüye aç" seçeneğini işaretleyin.`, null, 'NOT_EXPOSED');
+    }
+    const keys = (Array.isArray(match.envKeys) ? match.envKeys : [])
+      .filter(key => typeof key === 'string');
+    return parkApproval({
+      kind: 'env',
+      recordId: match.id,
+      recordTitle: match.title,
+      recordType: 'env',
+      recordApp: match.kadranApp,
+      recordServer: match.kadranServer,
+      keys
+    }, { signal });
+  }
+
+  function requestFieldsAccess(recordId, rawFields, { signal } = {}) {
+    if (!isValidBridgeId(recordId)) {
+      throw new HttpError(400, 'Geçersiz kayıt kimliği.', null, 'INVALID_ID');
+    }
+    if (!Array.isArray(rawFields) || rawFields.length === 0) {
+      throw new HttpError(400, 'En az bir alan adı gerekli.', null, 'INVALID_FIELD');
+    }
+    const fields = [];
+    const seen = new Set();
+    for (const f of rawFields) {
+      if (!isValidBridgeField(f)) {
+        throw new HttpError(400, `Geçersiz alan adı: ${String(f)}`, null, 'INVALID_FIELD');
+      }
+      if (!seen.has(f)) {
+        seen.add(f);
+        fields.push(f);
+      }
+    }
+    const match = (activeItems || []).find(i => i && String(i.id) === recordId);
+    if (!match) {
+      throw new HttpError(404, `Kayıt bulunamadı: ${recordId}`, null, 'NOT_FOUND');
+    }
+    if (match.bridgeExposed !== true) {
+      throw new HttpError(403, `"${match.title || match.id}" kaydı köprüye açık değil.`, null, 'NOT_EXPOSED');
+    }
+    const available = new Set(Array.isArray(match.fieldNames) ? match.fieldNames : (match.envKeys || []));
+    const missing = fields.filter(f => !available.has(f));
+    if (missing.length > 0) {
+      throw new HttpError(404, `Kayıtta istenen alan bulunamadı: ${missing.join(', ')}`, null, 'NOT_FOUND');
+    }
+    return parkApproval({
+      kind: 'fields',
+      recordId: match.id,
+      recordTitle: match.title,
+      recordType: match.type,
+      recordApp: match.kadranApp,
+      recordServer: match.kadranServer,
+      keys: fields
+    }, { signal });
+  }
+
+  function requestCreateRecord(rawRecord, { signal } = {}) {
+    if (!rawRecord || typeof rawRecord !== 'object' || Array.isArray(rawRecord)) {
+      throw new HttpError(400, 'Geçersiz kayıt verisi.', null, 'INVALID_REQUEST');
+    }
+    // Always create a brand-new record; strip any client-supplied id.
+    const candidate = { ...rawRecord };
+    delete candidate.id;
+    const normalized = normalizeImportedItem(candidate);
+    if (!normalized || !normalized.title || !String(rawRecord.title || '').trim()) {
+      throw new HttpError(400, 'Kayıt başlığı ve geçerli türü gerekli.', null, 'INVALID_REQUEST');
+    }
+    if (normalized.type === 'env' && Array.isArray(rawRecord.envVars)) {
+      normalized.envVars = rawRecord.envVars
+        .filter(e => e && typeof e.key === 'string' && e.key.trim() && typeof e.value === 'string')
+        .map(e => ({ key: e.key.trim(), value: e.value }));
+    }
+    if (rawRecord.bridgeExposed === true) {
+      normalized.bridgeExposed = true;
+    }
+    if (typeof rawRecord.kadranApp === 'string') normalized.kadranApp = rawRecord.kadranApp.trim();
+    if (typeof rawRecord.kadranServer === 'string') normalized.kadranServer = rawRecord.kadranServer.trim();
+    delete normalized.id;
+
+    const keys = getItemBridgeFieldNames(normalized);
+    if (keys.length === 0) {
+      throw new HttpError(400, 'Kayıt en az bir dolu alan içermelidir.', null, 'INVALID_REQUEST');
+    }
+    return parkApproval({
+      kind: 'create',
+      recordId: '',
+      recordTitle: normalized.title,
+      recordType: normalized.type,
+      recordApp: normalized.kadranApp || '',
+      recordServer: normalized.kadranServer || '',
+      keys,
+      pendingCreateRecord: normalized
+    }, { signal });
+  }
+
   function listApprovals() {
-    return Array.from(pendingApprovals.values()).map(a => ({
-      id: a.id,
-      recordId: a.recordId,
-      recordTitle: a.recordTitle,
-      recordApp: a.recordApp,
-      keys: a.keys.slice(),
-      createdAt: a.createdAt,
-      expiresAt: a.expiresAt
-    }));
+    return Array.from(pendingApprovals.values())
+      .filter(a => !a.committing)
+      .map(a => ({
+        id: a.id,
+        kind: a.kind,
+        recordId: a.recordId,
+        recordTitle: a.recordTitle,
+        recordType: a.recordType,
+        recordApp: a.recordApp,
+        recordServer: a.recordServer,
+        keys: a.keys.slice(),
+        createdAt: a.createdAt,
+        expiresAt: a.expiresAt
+      }));
+  }
+
+  function validateApprovalFieldValues(approval, body) {
+    const supplied = body && body.values && typeof body.values === 'object' && !Array.isArray(body.values)
+      ? body.values
+      : null;
+    if (!supplied) {
+      throw new HttpError(400, 'Onay için values nesnesi gerekli.');
+    }
+    const suppliedKeys = Object.keys(supplied).sort();
+    const requestedKeys = approval.keys.slice().sort();
+    if (suppliedKeys.length !== requestedKeys.length || requestedKeys.some((k, i) => k !== suppliedKeys[i])) {
+      throw new HttpError(400, 'Gönderilen alan adları istekteki adlarla birebir eşleşmiyor.');
+    }
+    const clean = {};
+    for (const k of approval.keys) {
+      if (typeof supplied[k] !== 'string') {
+        throw new HttpError(400, 'Onay değerleri geçersiz.');
+      }
+      clean[k] = supplied[k];
+    }
+    return clean;
   }
 
   function validateApprovalValues(approval, body) {
@@ -590,29 +732,87 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
   function decideApproval(id, action, body) {
     const approval = pendingApprovals.get(id);
     if (!approval) {
-      throw new HttpError(404, 'Onay isteği bulunamadı veya zaten kullanıldı.');
+      throw new HttpError(404, 'Onay isteği bulunamadı veya zaten kullanıldı.', null, 'NOT_FOUND');
     }
 
     if (action === 'deny') {
       pendingApprovals.delete(id);
-      if (approval.timer) clearTimeout(approval.timer);
-      approval.reject(new HttpError(403, `Köprü değer isteği kullanıcı tarafından reddedildi: ${approval.recordTitle || approval.recordId}`));
+      approval.pendingCreateRecord = null;
+      if (approval.cleanup) approval.cleanup();
+      approval.reject(new HttpError(403, `Köprü değer isteği kullanıcı tarafından reddedildi: ${approval.recordTitle || approval.recordId}`, null, 'APPROVAL_DENIED'));
       return { id, approved: false, recordId: approval.recordId };
+    }
+
+    if (action === 'complete') {
+      if (approval.kind !== 'create' || !approval.committing) {
+        throw new HttpError(400, 'Tamamlanacak kayıt oluşturma onayı yok.');
+      }
+      pendingApprovals.delete(id);
+      approval.pendingCreateRecord = null;
+      if (approval.cleanup) approval.cleanup();
+      if (!body || !isValidBridgeId(body.id)) {
+        approval.reject(new HttpError(500, 'Kayıt oluşturulamadı.'));
+        return { id, completed: false };
+      }
+      approval.resolve({
+        created: true,
+        id: String(body.id),
+        title: String(body.title || approval.recordTitle),
+        type: String(body.type || approval.recordType)
+      });
+      return { id, completed: true, recordId: String(body.id) };
+    }
+
+    if (approval.kind === 'create') {
+      if (approval.committing) {
+        throw new HttpError(409, 'Onay zaten işleniyor.');
+      }
+      if (!bridgeToken || !activeItems) {
+        pendingApprovals.delete(id);
+        approval.pendingCreateRecord = null;
+        approval.reject(new HttpError(423, 'Vynk köprüsü kilitlendi; onay isteği iptal edildi.', null, 'BRIDGE_LOCKED'));
+        return { id, approved: false, recordId: '' };
+      }
+      approval.committing = true;
+      const record = approval.pendingCreateRecord;
+      approval.pendingCreateRecord = null;
+      return { id, approved: true, kind: 'create', record };
+    }
+
+    if (approval.kind === 'fields') {
+      const values = validateApprovalFieldValues(approval, body);
+      pendingApprovals.delete(id);
+      if (approval.cleanup) approval.cleanup();
+      if (!bridgeToken || !activeItems) {
+        approval.reject(new HttpError(423, 'Vynk köprüsü kilitlendi; onay isteği iptal edildi.', null, 'BRIDGE_LOCKED'));
+        return { id, approved: false, recordId: approval.recordId };
+      }
+      const current = activeItems.find(i => i && String(i.id) === approval.recordId);
+      if (!current || current.bridgeExposed !== true) {
+        approval.reject(new HttpError(403, 'Kayıt artık köprüye açık değil; onay iptal edildi.', null, 'NOT_EXPOSED'));
+        return { id, approved: false, recordId: approval.recordId };
+      }
+      approval.resolve({
+        id: String(current.id),
+        title: String(current.title || ''),
+        values
+      });
+      return { id, approved: true, recordId: approval.recordId };
     }
 
     // Validate the browser-supplied values before consuming the pending request.
     const envVars = validateApprovalValues(approval, body);
     pendingApprovals.delete(id);
-    if (approval.timer) clearTimeout(approval.timer);
+    if (approval.cleanup) approval.cleanup();
 
     // Re-check current bridge state at approval time so revocation/exposure changes take effect.
     if (!bridgeToken || !activeItems) {
-      approval.reject(new HttpError(423, 'Vynk köprüsü kilitlendi; onay isteği iptal edildi.'));
+      approval.reject(new HttpError(423, 'Vynk köprüsü kilitlendi; onay isteği iptal edildi.', null, 'BRIDGE_LOCKED'));
       return { id, approved: false, recordId: approval.recordId };
     }
     const current = activeItems.find(i => i.type === 'env' && String(i.id) === approval.recordId);
     if (!current || current.bridgeExposed !== true) {
-      approval.reject(new HttpError(403, 'Kayıt artık köprüye açık değil; onay iptal edildi.'));
+      approval.reject(new HttpError(403, 'Kayıt artık köprüye açık değil; onay iptal edildi.', null, 'NOT_EXPOSED'));
       return { id, approved: false, recordId: approval.recordId };
     }
     // Deliver values only to the waiting request; never store them on the bridge snapshot.
@@ -634,6 +834,8 @@ function createBridgeBroker(bridgeFile, getPort, { approvalTtlMs } = {}) {
     listMetadata,
     findEnvRecord,
     requestEnvAccess,
+    requestFieldsAccess,
+    requestCreateRecord,
     listApprovals,
     decideApproval
   };
@@ -658,16 +860,50 @@ async function handleBridgeClientApi(req, res, pathname, bridge) {
     if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
     if (!isJsonRequest(req)) throw new HttpError(415, 'JSON bekleniyor');
     const body = await readJsonBody(req);
-    // Cancel the pending UI approval immediately if the waiting client disconnects.
     const abortController = new AbortController();
     const onClose = () => {
       if (!res.writableEnded) abortController.abort();
     };
     res.once('close', onClose);
     try {
-      // Parks the request in the Vynk UI approval queue and resolves single-use after approval.
       const record = await bridge.requestEnvAccess(body.idOrTitle, { signal: abortController.signal });
       sendJson(res, 200, record);
+    } finally {
+      res.off('close', onClose);
+    }
+    return;
+  }
+
+  if (pathname === '/api/bridge/client/fields') {
+    if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
+    if (!isJsonRequest(req)) throw new HttpError(415, 'JSON bekleniyor');
+    const body = await readJsonBody(req);
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.once('close', onClose);
+    try {
+      const result = await bridge.requestFieldsAccess(body.id, body.fields, { signal: abortController.signal });
+      sendJson(res, 200, result);
+    } finally {
+      res.off('close', onClose);
+    }
+    return;
+  }
+
+  if (pathname === '/api/bridge/client/create') {
+    if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
+    if (!isJsonRequest(req)) throw new HttpError(415, 'JSON bekleniyor');
+    const body = await readJsonBody(req);
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.once('close', onClose);
+    try {
+      const created = await bridge.requestCreateRecord(body.record, { signal: abortController.signal });
+      sendJson(res, 201, created);
     } finally {
       res.off('close', onClose);
     }
@@ -758,11 +994,12 @@ async function handleApi(req, res, pathname, store, bridge) {
     if (req.method !== 'POST') throw new HttpError(405, 'Desteklenmeyen istek');
     const action = approvalMatch[2];
     let body = null;
-    if (action === 'approve') {
-      if (!isJsonRequest(req)) {
-        throw new HttpError(400, 'Onay için envVars değerleri gerekli.');
+    if (action === 'approve' || action === 'complete') {
+      if (isJsonRequest(req)) {
+        body = await readJsonBody(req);
+      } else if (action === 'complete') {
+        throw new HttpError(415, 'JSON bekleniyor');
       }
-      body = await readJsonBody(req);
     }
     sendJson(res, 200, bridge.decideApproval(approvalMatch[1], action, body));
     return;
@@ -871,7 +1108,11 @@ function createServer({ dbFile = DEFAULT_DB_FILE, bridgeFile, token, maxSnapshot
       if (err instanceof HttpError) {
         // A rejected oversized body may still be in flight; never reuse that socket
         const headers = err.status === 413 ? { Connection: 'close' } : {};
-        const payload = { error: err.message, ...(err.details && typeof err.details === 'object' ? err.details : {}) };
+        const payload = {
+          error: err.message,
+          ...(err.code ? { code: err.code } : {}),
+          ...(err.details && typeof err.details === 'object' ? err.details : {})
+        };
         sendJson(res, err.status, payload, headers);
         return;
       }

@@ -48,9 +48,13 @@ function readBridgeCredentials(bridgeFile = DEFAULT_BRIDGE_FILE) {
 function callBridge(bridgeFile, { method = 'GET', apiPath, body, timeoutMs } = {}) {
   const creds = readBridgeCredentials(bridgeFile);
   if (!creds) {
-    return Promise.reject(new Error('BRIDGE_LOCKED: Open Vynk, unlock your vault, and enable "MCP & CLI Bridge" in Settings.'));
+    const err = new Error('BRIDGE_LOCKED: Open Vynk, unlock your vault, and enable "MCP & CLI Bridge" in Settings.');
+    err.code = 'BRIDGE_LOCKED';
+    err.status = 423;
+    return Promise.reject(err);
   }
-  const effectiveTimeout = timeoutMs || (apiPath === '/api/bridge/client/env' ? BRIDGE_ENV_TIMEOUT_MS : BRIDGE_TIMEOUT_MS);
+  const approvalPaths = new Set(['/api/bridge/client/env', '/api/bridge/client/fields', '/api/bridge/client/create']);
+  const effectiveTimeout = timeoutMs || (approvalPaths.has(apiPath) ? BRIDGE_ENV_TIMEOUT_MS : BRIDGE_TIMEOUT_MS);
 
   return new Promise((resolve, reject) => {
     const payload = body !== undefined ? JSON.stringify(body) : undefined;
@@ -80,7 +84,11 @@ function callBridge(bridgeFile, { method = 'GET', apiPath, body, timeoutMs } = {
         if (res.statusCode >= 200 && res.statusCode < 300) {
           resolve(parsed);
         } else {
-          reject(new Error(parsed && parsed.error ? parsed.error : `Bridge HTTP ${res.statusCode}`));
+          const err = new Error(parsed && parsed.error ? parsed.error : `Bridge HTTP ${res.statusCode}`);
+          err.status = res.statusCode;
+          err.code = parsed && typeof parsed.code === 'string' ? parsed.code : null;
+          err.details = parsed;
+          reject(err);
         }
       });
     });
