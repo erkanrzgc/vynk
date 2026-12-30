@@ -21,14 +21,21 @@ const { spawn, execFileSync } = require('node:child_process');
 const { callBridge, readBridgeCredentials, validateDotEnvTarget, isDotEnvGitignored } = require('./mcp-server.js');
 const { serializeDotEnv } = require('./infra-utils.js');
 const { foldText, isValidBridgeId, isValidBridgeField } = require('./vault-utils.js');
-const { assertDotEnvOverwriteAllowed, writeDotEnvFile, windowsSystem32Exe } = require('./node-security.js');
+const { assertDotEnvOverwriteAllowed, writeDotEnvFile, windowsSystem32Exe, resolveVynkDataDir } = require('./node-security.js');
 
-const DEFAULT_BRIDGE_FILE = process.env.VYNK_BRIDGE_FILE || path.join(__dirname, 'data', 'bridge.token');
-const DEFAULT_PID_FILE = path.join(__dirname, 'data', 'server.pid');
-const DEFAULT_PORT = Number(process.env.PORT) || 3000;
+function defaultPort() {
+  return Number(process.env.PORT) || 3000;
+}
+function defaultBridgeFile() {
+  return process.env.VYNK_BRIDGE_FILE || path.join(resolveVynkDataDir(__dirname), 'bridge.token');
+}
+function defaultPidFile() {
+  return path.join(resolveVynkDataDir(__dirname), 'server.pid');
+}
 const CLI_PROTOCOL = 1;
 const CLI_CAPABILITIES = Object.freeze([
   'version-json',
+  'status-json',
   'list-json',
   'get-field',
   'get-fields',
@@ -54,7 +61,7 @@ function readPackageVersion() {
   } catch {
     // fallback for portable layouts without package.json
   }
-  return '1.0.0';
+  return '1.1.0';
 }
 
 function exitCodeForBridgeError(err) {
@@ -85,7 +92,7 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-function probeVynkServer(port = DEFAULT_PORT, timeoutMs = 600) {
+function probeVynkServer(port = defaultPort(), timeoutMs = 600) {
   return new Promise(resolve => {
     const req = http.request(
       { host: '127.0.0.1', port, path: '/', method: 'GET', timeout: timeoutMs, headers: { Host: `127.0.0.1:${port}` } },
@@ -107,7 +114,48 @@ function probeVynkServer(port = DEFAULT_PORT, timeoutMs = 600) {
   });
 }
 
-function readServerPid(pidFile = DEFAULT_PID_FILE) {
+function probeVynkStatus(port = defaultPort(), timeoutMs = 600) {
+  return new Promise(resolve => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/api/bridge/client/ping',
+        method: 'GET',
+        timeout: timeoutMs,
+        headers: { Host: `127.0.0.1:${port}` }
+      },
+      res => {
+        const chunks = [];
+        res.on('data', c => chunks.push(c));
+        res.on('end', () => {
+          if (res.statusCode !== 200) {
+            resolve({ running: false, bridge: false });
+            return;
+          }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            if (parsed && typeof parsed.enabled === 'boolean') {
+              resolve({ running: true, bridge: parsed.enabled });
+              return;
+            }
+          } catch {
+            // not a Vynk bridge ping response
+          }
+          resolve({ running: false, bridge: false });
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ running: false, bridge: false });
+    });
+    req.on('error', () => resolve({ running: false, bridge: false }));
+    req.end();
+  });
+}
+
+function readServerPid(pidFile = defaultPidFile()) {
   try {
     const parsed = JSON.parse(fs.readFileSync(pidFile, 'utf8'));
     return Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : null;
@@ -116,7 +164,7 @@ function readServerPid(pidFile = DEFAULT_PID_FILE) {
   }
 }
 
-function findListeningPidOnPort(port = DEFAULT_PORT) {
+function findListeningPidOnPort(port = defaultPort()) {
   if (process.platform !== 'win32') return null;
   try {
     const out = execFileSync(windowsSystem32Exe('netstat.exe'), ['-ano', '-p', 'tcp'], { encoding: 'utf8', windowsHide: true });
@@ -139,7 +187,7 @@ function openDesktopWindow(url) {
   if (process.platform === 'win32') {
     const args = [`--app=${url}`];
     if (process.env.VYNK_PORTABLE === '1') {
-      args.push('--user-data-dir=' + path.join(__dirname, 'data', 'browser'), '--no-first-run');
+      args.push('--user-data-dir=' + path.join(resolveVynkDataDir(__dirname), 'browser'), '--no-first-run');
     }
     const candidates = [
       path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
@@ -164,7 +212,8 @@ function openDesktopWindow(url) {
   child.unref();
 }
 
-async function startBackgroundDaemon({ port = DEFAULT_PORT, openUi = true } = {}) {
+async function startBackgroundDaemon({ port = defaultPort(), openUi = true } = {}) {
+  resolveVynkDataDir(__dirname);
   const url = `http://localhost:${port}`;
   let running = await probeVynkServer(port);
 
@@ -201,8 +250,10 @@ async function startBackgroundDaemon({ port = DEFAULT_PORT, openUi = true } = {}
   return readServerPid();
 }
 
-async function stopBackgroundDaemon({ port = DEFAULT_PORT } = {}) {
-  let pid = readServerPid();
+async function stopBackgroundDaemon({ port = defaultPort() } = {}) {
+  const pidFile = defaultPidFile();
+  const bridgeFile = defaultBridgeFile();
+  let pid = readServerPid(pidFile);
   const wasServingVynk = await probeVynkServer(port);
 
   if (process.env.VYNK_PORTABLE === '1') {
@@ -226,7 +277,7 @@ async function stopBackgroundDaemon({ port = DEFAULT_PORT } = {}) {
     }
   }
 
-  for (const f of [DEFAULT_PID_FILE, DEFAULT_BRIDGE_FILE]) {
+  for (const f of [pidFile, bridgeFile]) {
     try { fs.unlinkSync(f); } catch { /* ignore */ }
   }
   return Boolean(pid || wasServingVynk);
@@ -241,7 +292,7 @@ function printUsage(stream = process.stderr) {
     '  vynk up [--no-open]                     Start Vynk silently in the background (no terminal window)',
     '  vynk down                               Stop the background Vynk server',
     '  vynk restart [--no-open]                Restart the background Vynk server silently',
-    '  vynk status                             Check local Vynk server & bridge state',
+    '  vynk status [--json]                    Check local Vynk server & bridge state',
     '  vynk list [query] [--json] [--type T]   List record metadata (--json: bridge-exposed only, no username)',
     '  vynk get <id> --field <F>               Read one field value to stdout (UTF-8, no trailing newline)',
     '  vynk get <id> --fields A,B --json       Read multiple field values in one approval as JSON',
@@ -253,7 +304,8 @@ function printUsage(stream = process.stderr) {
 }
 
 async function runCli(argv = process.argv.slice(2), {
-  bridgeFile = DEFAULT_BRIDGE_FILE,
+  bridgeFile,
+  port: portOverride,
   stdinText,
   stdout = process.stdout,
   stderr = process.stderr
@@ -279,29 +331,41 @@ async function runCli(argv = process.argv.slice(2), {
     return EXIT.OK;
   }
 
+  const activePort = portOverride || defaultPort();
+  bridgeFile = bridgeFile || defaultBridgeFile();
+
   if (subcmd === 'up' || subcmd === 'start') {
     const openUi = !rest.includes('--no-open');
-    const pid = await startBackgroundDaemon({ openUi });
-    process.stdout.write(`vynk running in background (http://localhost:${DEFAULT_PORT}${pid ? `, PID ${pid}` : ''})\n`);
+    const pid = await startBackgroundDaemon({ port: activePort, openUi });
+    stdout.write(`vynk running in background (http://localhost:${activePort}${pid ? `, PID ${pid}` : ''})\n`);
     return 0;
   }
 
   if (subcmd === 'down' || subcmd === 'stop') {
-    const stopped = await stopBackgroundDaemon();
-    process.stdout.write(stopped ? 'vynk background server stopped.\n' : 'vynk server is not running.\n');
+    const stopped = await stopBackgroundDaemon({ port: activePort });
+    stdout.write(stopped ? 'vynk background server stopped.\n' : 'vynk server is not running.\n');
     return 0;
   }
 
   if (subcmd === 'restart') {
     const openUi = rest.includes('--open');
-    await stopBackgroundDaemon();
-    const pid = await startBackgroundDaemon({ openUi });
-    process.stdout.write(`vynk restarted silently in background (http://localhost:${DEFAULT_PORT}${pid ? `, PID ${pid}` : ''})\n`);
+    await stopBackgroundDaemon({ port: activePort });
+    const pid = await startBackgroundDaemon({ port: activePort, openUi });
+    stdout.write(`vynk restarted silently in background (http://localhost:${activePort}${pid ? `, PID ${pid}` : ''})\n`);
     return 0;
   }
 
   if (subcmd === 'status') {
     const creds = readBridgeCredentials(bridgeFile);
+    if (rest.includes('--json')) {
+      const targetPort = portOverride
+        || (Number(process.env.PORT) > 0 ? Number(process.env.PORT) : null)
+        || (creds && creds.port)
+        || 3000;
+      const state = await probeVynkStatus(targetPort);
+      stdout.write(`${JSON.stringify({ running: state.running, bridge: state.bridge, port: targetPort })}\n`);
+      return EXIT.OK;
+    }
     if (!creds) {
       stdout.write('Status: LOCKED (Open Vynk -> Settings -> Developer -> Enable MCP & CLI Bridge)\n');
       return 1;

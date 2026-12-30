@@ -20,9 +20,18 @@ const path = require('node:path');
 const http = require('node:http');
 const { serializeDotEnv, parseDotEnv } = require('./infra-utils.js');
 const { foldText } = require('./vault-utils.js');
-const { assertDotEnvOverwriteAllowed, writeDotEnvFile } = require('./node-security.js');
+const { assertDotEnvOverwriteAllowed, writeDotEnvFile, resolveVynkDataDir } = require('./node-security.js');
 
-const DEFAULT_BRIDGE_FILE = process.env.VYNK_BRIDGE_FILE || path.join(__dirname, 'data', 'bridge.token');
+function defaultBridgeFile() {
+  return process.env.VYNK_BRIDGE_FILE || path.join(resolveVynkDataDir(__dirname), 'bridge.token');
+}
+function readMcpVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+    if (pkg && typeof pkg.version === 'string' && pkg.version) return pkg.version;
+  } catch { /* portable fallback */ }
+  return '1.1.0';
+}
 const ALLOWED_ENV_FILENAME_RE = /^\.env(?:\.[A-Za-z0-9_-]{1,32})?$/;
 const FORBIDDEN_TEMPLATE_FILENAMES = new Set(['.env.example', '.env.sample', '.env.template', '.env.dist']);
 const SUPPORTED_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
@@ -32,10 +41,11 @@ const BRIDGE_ENV_TIMEOUT_MS = 75000;
 const MAX_STDIO_MESSAGE_BYTES = 4 * 1024 * 1024;
 const MAX_STDIO_HEADER_BYTES = 8 * 1024;
 
-function readBridgeCredentials(bridgeFile = DEFAULT_BRIDGE_FILE) {
-  if (!fs.existsSync(bridgeFile)) return null;
+function readBridgeCredentials(bridgeFile) {
+  const target = bridgeFile || defaultBridgeFile();
+  if (!fs.existsSync(target)) return null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(bridgeFile, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(target, 'utf8'));
     if (!parsed || !Number.isInteger(parsed.port) || typeof parsed.token !== 'string' || parsed.token.length < 32) {
       return null;
     }
@@ -195,10 +205,12 @@ const TOOLS = [
   }
 ];
 
-function createMcpDispatcher({ bridgeFile = DEFAULT_BRIDGE_FILE } = {}) {
+function createMcpDispatcher({ bridgeFile } = {}) {
+  const resolveBridgeFile = () => bridgeFile || defaultBridgeFile();
   async function callTool(name, args = {}) {
+    const activeBridgeFile = resolveBridgeFile();
     if (name === 'vynk_status') {
-      const creds = readBridgeCredentials(bridgeFile);
+      const creds = readBridgeCredentials(activeBridgeFile);
       if (!creds) {
         return {
           bridgeUnlocked: false,
@@ -206,7 +218,7 @@ function createMcpDispatcher({ bridgeFile = DEFAULT_BRIDGE_FILE } = {}) {
         };
       }
       try {
-        const status = await callBridge(bridgeFile, { apiPath: '/api/bridge/client/ping' });
+        const status = await callBridge(activeBridgeFile, { apiPath: '/api/bridge/client/ping' });
         return {
           bridgeUnlocked: Boolean(status.enabled),
           activeRecords: status.itemCount || 0,
@@ -218,7 +230,7 @@ function createMcpDispatcher({ bridgeFile = DEFAULT_BRIDGE_FILE } = {}) {
     }
 
     if (name === 'vynk_list_records') {
-      const { items } = await callBridge(bridgeFile, { apiPath: '/api/bridge/client/metadata' });
+      const { items } = await callBridge(activeBridgeFile, { apiPath: '/api/bridge/client/metadata' });
       const q = foldText(args.query || '').trim();
       const tagFilter = foldText(String(args.tag || '').replace(/^#+/, '')).trim();
 
@@ -244,7 +256,7 @@ function createMcpDispatcher({ bridgeFile = DEFAULT_BRIDGE_FILE } = {}) {
       const existed = fs.existsSync(outPath);
       // Refuse existing targets before prompting the user for approval
       assertDotEnvOverwriteAllowed(outPath, overwrite);
-      const envRec = await callBridge(bridgeFile, {
+      const envRec = await callBridge(activeBridgeFile, {
         method: 'POST',
         apiPath: '/api/bridge/client/env',
         body: { idOrTitle: args.item }
@@ -277,7 +289,7 @@ function createMcpDispatcher({ bridgeFile = DEFAULT_BRIDGE_FILE } = {}) {
       const templateKeys = new Set(templateEntries.map(e => e.key));
 
       // Parity compares variable names only, so read from metadata without requesting secret values.
-      const { items } = await callBridge(bridgeFile, { apiPath: '/api/bridge/client/metadata' });
+      const { items } = await callBridge(activeBridgeFile, { apiPath: '/api/bridge/client/metadata' });
       const needle = args.item.trim();
       const folded = foldText(needle);
       const matches = (items || []).filter(i =>
@@ -326,7 +338,7 @@ function createMcpDispatcher({ bridgeFile = DEFAULT_BRIDGE_FILE } = {}) {
           result: {
             protocolVersion,
             capabilities: { tools: {} },
-            serverInfo: { name: 'vynk-mcp', version: '1.0.0' }
+            serverInfo: { name: 'vynk-mcp', version: readMcpVersion() }
           }
         };
       }
@@ -516,5 +528,7 @@ module.exports = {
 };
 
 if (require.main === module) {
+  // Fail fast if VYNK_DATA_DIR is set to a non-absolute path
+  resolveVynkDataDir(__dirname);
   attachStdioTransport(createMcpDispatcher());
 }

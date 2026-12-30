@@ -29,13 +29,17 @@ const {
   getItemBridgeFieldNames,
   normalizeImportedItem
 } = require('./vault-utils.js');
-const { restrictFilePermissions } = require('./node-security.js');
+const { restrictFilePermissions, resolveVynkDataDir } = require('./node-security.js');
 
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
 const BIND_HOST = '127.0.0.1';
 const ROOT_DIR = __dirname;
-const DEFAULT_DB_FILE = path.join(ROOT_DIR, 'data', 'vault.db');
-const DEFAULT_PID_FILE = path.join(ROOT_DIR, 'data', 'server.pid');
+function defaultDbFile() {
+  return path.join(resolveVynkDataDir(ROOT_DIR), 'vault.db');
+}
+function defaultPidFile() {
+  return path.join(resolveVynkDataDir(ROOT_DIR), 'server.pid');
+}
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 const MAX_DRAIN_BYTES = 4 * MAX_BODY_BYTES;
 const TOKEN_PLACEHOLDER = '__SESSION_TOKEN__';
@@ -1063,13 +1067,14 @@ function parsePathname(rawUrl, port) {
   }
 }
 
-function createServer({ dbFile = DEFAULT_DB_FILE, bridgeFile, token, maxSnapshots, snapshotIntervalMs, approvalTtlMs }) {
+function createServer({ dbFile, bridgeFile, token, maxSnapshots, snapshotIntervalMs, approvalTtlMs }) {
   if (typeof token !== 'string' || token.length < 32) {
     throw new Error('createServer: a session token of at least 32 characters is required');
   }
 
-  const resolvedBridgeFile = bridgeFile || path.join(path.dirname(dbFile), 'bridge.token');
-  const store = createVaultStore(dbFile, { maxSnapshots, snapshotIntervalMs });
+  const resolvedDbFile = dbFile || defaultDbFile();
+  const resolvedBridgeFile = bridgeFile || path.join(path.dirname(resolvedDbFile), 'bridge.token');
+  const store = createVaultStore(resolvedDbFile, { maxSnapshots, snapshotIntervalMs });
   let server;
   const bridge = createBridgeBroker(
     resolvedBridgeFile,
@@ -1139,15 +1144,17 @@ function createServer({ dbFile = DEFAULT_DB_FILE, bridgeFile, token, maxSnapshot
 module.exports = { createServer };
 
 if (require.main === module) {
+  const dbFile = defaultDbFile();
+  const pidFile = defaultPidFile();
   const token = crypto.randomBytes(32).toString('hex');
-  const server = createServer({ dbFile: DEFAULT_DB_FILE, token });
+  const server = createServer({ dbFile, token });
 
   const removeOwnPidFile = () => {
     try {
-      const raw = fs.readFileSync(DEFAULT_PID_FILE, 'utf8');
+      const raw = fs.readFileSync(pidFile, 'utf8');
       const parsed = JSON.parse(raw);
       if (parsed && parsed.pid === process.pid) {
-        fs.unlinkSync(DEFAULT_PID_FILE);
+        fs.unlinkSync(pidFile);
       }
     } catch {
       // already absent or owned by another instance
@@ -1173,20 +1180,20 @@ if (require.main === module) {
 
   server.listen(DEFAULT_PORT, BIND_HOST, () => {
     try {
-      fs.mkdirSync(path.dirname(DEFAULT_PID_FILE), { recursive: true });
+      fs.mkdirSync(path.dirname(pidFile), { recursive: true });
       fs.writeFileSync(
-        DEFAULT_PID_FILE,
+        pidFile,
         JSON.stringify({ pid: process.pid, port: DEFAULT_PORT, startedAt: new Date().toISOString() }),
         { encoding: 'utf8', mode: 0o600 }
       );
-      try { restrictFilePermissions(DEFAULT_PID_FILE); } catch { /* non-fatal */ }
+      try { restrictFilePermissions(pidFile); } catch { /* non-fatal */ }
     } catch {
       // non-fatal
     }
     console.log(`=======================================================`);
     console.log(`🛡️  Vynk Yerel Sunucusu Başlatıldı`);
     console.log(`👉  URL: http://localhost:${DEFAULT_PORT}`);
-    console.log(`📁  SQLite Veritabanı: ${DEFAULT_DB_FILE}`);
+    console.log(`📁  SQLite Veritabanı: ${dbFile}`);
     console.log(`=======================================================`);
   });
 }

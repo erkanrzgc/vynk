@@ -101,8 +101,30 @@ function writeDotEnvFile(outPath, content, { overwrite = false } = {}) {
   }
 }
 
+function isStrictAbsolutePath(p) {
+  if (typeof p !== 'string' || p.length === 0) return false;
+  if (!path.isAbsolute(p)) return false;
+  // Reject drive-relative root paths on Windows (e.g. "\foo"), while allowing UNC ("\\server\share").
+  if (process.platform === 'win32' && /^[\\/](?![\\/])/.test(p)) return false;
+  return true;
+}
+
+function resolveVynkDataDir(baseDir = __dirname, env = process.env) {
+  const raw = env && env.VYNK_DATA_DIR;
+  if (raw === undefined || raw === '') {
+    return path.join(baseDir, 'data');
+  }
+  const dir = String(raw);
+  if (!isStrictAbsolutePath(dir)) {
+    throw new Error(`VYNK_DATA_DIR must be an absolute path: ${dir}`);
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 module.exports = {
   windowsSystem32Exe,
+  resolveVynkDataDir,
   restrictFilePermissions,
   assertDotEnvOverwriteAllowed,
   writeDotEnvFile

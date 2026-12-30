@@ -44,8 +44,9 @@ jobs:
           cache-dependency-path: e2e/package-lock.json
       - run: npm --prefix e2e ci
       - run: npm run test:e2e
-      - name: Package and verify Windows portable archive
+      - name: Package Windows portable archive
         if: runner.os == 'Windows'
-        run: |
-          npm run package:windows
-          npm run test:portable
+        run: npm run package:windows
+      - name: Verify Windows portable archive
+        if: runner.os == 'Windows'
+        run: npm run test:portable

@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = Split-Path -Parent $PSScriptRoot
-$node = (Get-Command node.exe -CommandType Application).Source
+$node = @(Get-Command node.exe -CommandType Application)[0].Source
 $version = & $node -p 'process.versions.node'
 if ((& $node -p 'process.arch') -ne 'x64' -or [version]$version -lt [version]'22.13.0') {
     throw 'Use Node.js 22.13+ for Windows x64.'
@@ -32,14 +32,14 @@ try {
     try {
         Add-VynkFile $node 'runtime/node.exe'
         Add-VynkFile $license 'runtime/LICENSE.txt'
-        foreach ($file in 'Vynk.bat','Stop.bat','OKU.txt') {
+        foreach ($file in 'Vynk.bat','Stop.bat','vynk.cmd','OKU.txt') {
             Add-VynkFile (Join-Path $PSScriptRoot "windows/$file") $file
         }
         foreach ($file in 'README.md','LICENSE','NOTICE','SECURITY.md') {
             Add-VynkFile (Join-Path $root $file) $file
         }
         $public = Get-Content -LiteralPath (Join-Path $root 'web-files.json') -Raw | ConvertFrom-Json
-        $runtime = @('server.js','vynk.js','mcp-server.js','node-security.js','web-files.json')
+        $runtime = @('package.json','server.js','vynk.js','mcp-server.js','node-security.js','web-files.json')
         foreach ($file in ($runtime + $public)) {
             Add-VynkFile (Join-Path $root $file) "app/$file"
         }

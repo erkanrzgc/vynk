@@ -7,6 +7,7 @@ const childProcess = require('node:child_process');
 const { execFileSync } = childProcess;
 
 const {
+  resolveVynkDataDir,
   restrictFilePermissions,
   assertDotEnvOverwriteAllowed,
   writeDotEnvFile
@@ -165,6 +166,27 @@ test('restrictFilePermissions tightens an existing file (and overwrite path)', (
     } else {
       assert.equal(fs.statSync(outPath).mode & 0o777, 0o600);
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveVynkDataDir defaults to <base>/data, creates missing absolute VYNK_DATA_DIR, and rejects relative paths', () => {
+  const dir = makeTempDir();
+  try {
+    const defaultDir = resolveVynkDataDir(dir, {});
+    assert.equal(defaultDir, path.join(dir, 'data'));
+    assert.equal(fs.existsSync(defaultDir), false, 'default path lookup must not pre-create directory');
+
+    assert.throws(() => resolveVynkDataDir(dir, { VYNK_DATA_DIR: 'relative/data' }), /absolute path/i);
+    assert.throws(() => resolveVynkDataDir(dir, { VYNK_DATA_DIR: './local-data' }), /absolute path/i);
+    if (process.platform === 'win32') {
+      assert.throws(() => resolveVynkDataDir(dir, { VYNK_DATA_DIR: '\\drive-relative' }), /absolute path/i);
+    }
+
+    const custom = path.join(dir, 'nested', 'custom-data');
+    assert.equal(resolveVynkDataDir(dir, { VYNK_DATA_DIR: custom }), custom);
+    assert.equal(fs.existsSync(custom), true, 'missing VYNK_DATA_DIR must be created automatically');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -183,13 +183,90 @@ test('Kadran contract: version --json works while locked; list --json returns 10
   assert.equal(ver.code, 0);
   const parsed = JSON.parse(ver.stdout);
   assert.equal(parsed.name, 'vynk');
+  assert.equal(parsed.version, require('../package.json').version);
   assert.equal(parsed.protocol, 1);
+  assert.ok(parsed.capabilities.includes('status-json'));
   assert.ok(parsed.capabilities.includes('get-fields'));
   assert.ok(parsed.capabilities.includes('create-stdin'));
   assert.ok(parsed.capabilities.includes('list-json'));
 
   const lockedList = await invokeCli(['list', '--json']);
   assert.equal(lockedList.code, 10);
+
+  // status --json returns exit 0 whether server is stopped, locked, or bridge-enabled
+  const lockedStatus = await invokeCli(['status', '--json'], { port });
+  assert.equal(lockedStatus.code, 0);
+  assert.deepEqual(JSON.parse(lockedStatus.stdout), { running: true, bridge: false, port });
+
+  const closedServer = http.createServer();
+  await new Promise(resolve => closedServer.listen(0, '127.0.0.1', resolve));
+  const unusedPort = closedServer.address().port;
+  await new Promise(resolve => closedServer.close(resolve));
+
+  const stoppedStatus = await invokeCli(['status', '--json'], { port: unusedPort });
+  assert.equal(stoppedStatus.code, 0);
+  assert.deepEqual(JSON.parse(stoppedStatus.stdout), { running: false, bridge: false, port: unusedPort });
+});
+
+test('Kadran contract: server, CLI, and MCP share VYNK_DATA_DIR without creating local data/', async () => {
+  const extDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vynk-datadir-shared-'));
+  const prevDataDir = process.env.VYNK_DATA_DIR;
+  const prevBridgeFile = process.env.VYNK_BRIDGE_FILE;
+  delete process.env.VYNK_BRIDGE_FILE;
+  process.env.VYNK_DATA_DIR = path.join(extDir, 'auto-created');
+  const { createMcpDispatcher } = require('../mcp-server.js');
+  let srv;
+  try {
+    srv = createServer({ token: SESSION_TOKEN });
+    await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+    const p = srv.address().port;
+    assert.equal(fs.existsSync(path.join(process.env.VYNK_DATA_DIR, 'vault.db')), true);
+
+    const body = JSON.stringify({
+      items: VaultUtils.buildBridgeSyncPayload([
+        { id: 'shared_1', type: 'env', title: 'Shared Env', bridgeExposed: true, envVars: [{ key: 'K', value: 'V' }] }
+      ]),
+      ttlMs: 60000
+    });
+    await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: p,
+        method: 'POST',
+        path: '/api/bridge/sync',
+        headers: {
+          Host: `127.0.0.1:${p}`,
+          'X-Vault-Token': SESSION_TOKEN,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body)
+        }
+      }, res => { res.resume(); res.on('end', resolve); });
+      req.on('error', reject);
+      req.write(body);
+      req.end();
+    });
+    assert.equal(fs.existsSync(path.join(process.env.VYNK_DATA_DIR, 'bridge.token')), true);
+
+    let cliOut = '';
+    const cliCode = await runCli(['status', '--json'], {
+      port: p,
+      stdout: { write: c => { cliOut += String(c); return true; } },
+      stderr: { write: () => true }
+    });
+    assert.equal(cliCode, 0);
+    assert.deepEqual(JSON.parse(cliOut), { running: true, bridge: true, port: p });
+
+    const mcp = createMcpDispatcher();
+    const mcpStatus = await mcp.callTool('vynk_status', {});
+    assert.equal(mcpStatus.bridgeUnlocked, true);
+    assert.equal(mcpStatus.activeRecords, 1);
+  } finally {
+    if (srv) await new Promise(resolve => srv.close(resolve));
+    if (prevDataDir === undefined) delete process.env.VYNK_DATA_DIR;
+    else process.env.VYNK_DATA_DIR = prevDataDir;
+    if (prevBridgeFile !== undefined) process.env.VYNK_BRIDGE_FILE = prevBridgeFile;
+    fs.rmSync(extDir, { recursive: true, force: true });
+  }
 });
 
 test('Kadran contract: list --json exposes only bridgeExposed records, hides username, marks unsupported fields', async () => {
